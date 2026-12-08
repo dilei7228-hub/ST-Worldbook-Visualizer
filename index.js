@@ -308,7 +308,7 @@ function shellHtml() {
         <div class="wbv-title-block">
             <div class="wbv-bookname" data-role="bookname">还没有世界书</div>
             <button class="wbv-status off" type="button" data-act="toggle-global" data-role="status">
-                <span class="wbv-dot"></span><span data-role="status-text">未启用</span>
+                <span class="wbv-dot"></span><span data-role="status-text">全局世界书未启用</span>
             </button>
         </div>
         <button class="wbv-round" type="button" data-act="next" aria-label="下一本">›</button>
@@ -644,7 +644,7 @@ function renderTop() {
     refs.status.classList.toggle('on', Boolean(name) && enabled);
     refs.status.classList.toggle('off', !name || !enabled);
     refs.status.disabled = !name;
-    refs.statusText.textContent = !name ? '未选择' : enabled ? '已启用' : '未启用';
+    refs.statusText.textContent = !name ? '未选择' : enabled ? '全局世界书已启用' : '全局世界书未启用';
 }
 
 function renderToolbar() {
@@ -701,7 +701,7 @@ function renderShelf() {
         } else {
             refs.shelfLabel.textContent = state.mode === 'grid'
                 ? `封面书架 · 第 ${state.page + 1} / ${pages} 层`
-                : `木头书架 · 第 ${state.page + 1} / ${pages} 层`;
+                : `书架 · 第 ${state.page + 1} / ${pages} 层`;
         }
     }
 
