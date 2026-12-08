@@ -7,16 +7,134 @@
  * 然后在扩展面板启用「世界书书架」。
  */
 
-const PALETTE = [
-    { label: '浅粉', base: '#fbdce7', deep: '#eab4c9', ink: '#8f6274' },
-    { label: '浅黄', base: '#fdf1c7', deep: '#ecd58f', ink: '#8f7d45' },
-    { label: '浅蓝', base: '#d9ecfd', deep: '#a7cdec', ink: '#54758c' },
-    { label: '浅绿', base: '#ddf3e3', deep: '#aedbbd', ink: '#547a63' },
-    { label: '浅紫', base: '#e9e0fb', deep: '#c6b4e8', ink: '#6c5b8a' },
-    { label: '浅桃', base: '#ffe3d5', deep: '#f5bea5', ink: '#956552' },
-    { label: '薄荷', base: '#d9f2ef', deep: '#a9dcd5', ink: '#4e7a75' },
-    { label: '奶咖', base: '#f1e6d8', deep: '#dcc4a9', ink: '#7d6750' },
-];
+/* ------------------------------------------------------------------ */
+/* 主题配色                                                            */
+/*                                                                     */
+/* 不再写死马卡龙色板：每本书的颜色由当前主题的强调色                */
+/* （--SmartThemeQuoteColor）实时推导，只在明度/色相上做小幅偏移，    */
+/* 所以换主题时书架会跟着变，也不会出现和美化打架的固定颜色。          */
+/* ------------------------------------------------------------------ */
+
+const THEME_TOKENS = {
+    accent: ['--SmartThemeQuoteColor', '--SmartThemeEmColor', '--SmartThemeBodyColor'],
+    body: ['--SmartThemeBodyColor'],
+};
+
+let probeContext = null;
+
+/** 把任意 CSS 颜色字符串解析成 [r, g, b]，失败返回 null */
+function parseCssColor(value) {
+    const text = String(value || '').trim();
+    if (!text) return null;
+    try {
+        probeContext = probeContext || document.createElement('canvas').getContext('2d');
+        probeContext.fillStyle = '#000000';
+        probeContext.fillStyle = text;
+        const normalized = probeContext.fillStyle;
+        if (typeof normalized !== 'string') return null;
+        if (normalized.startsWith('#')) return parseHex(normalized);
+        const match = normalized.match(/rgba?\(([^)]+)\)/);
+        if (!match) return null;
+        const parts = match[1].split(',').map((n) => Number.parseFloat(n));
+        if (parts.length < 3 || parts.some((n) => Number.isNaN(n))) return null;
+        return [parts[0], parts[1], parts[2]];
+    } catch {
+        return null;
+    }
+}
+
+function themeColor(names, fallback) {
+    const roots = [document.documentElement, document.body].filter(Boolean);
+    for (const node of roots) {
+        const style = getComputedStyle(node);
+        for (const name of names) {
+            const rgb = parseCssColor(style.getPropertyValue(name));
+            if (rgb) return rgb;
+        }
+    }
+    return fallback;
+}
+
+function rgbToHsl([r, g, b]) {
+    const rn = r / 255;
+    const gn = g / 255;
+    const bn = b / 255;
+    const max = Math.max(rn, gn, bn);
+    const min = Math.min(rn, gn, bn);
+    const l = (max + min) / 2;
+    if (max === min) return [0, 0, l];
+    const d = max - min;
+    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    let h;
+    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+    else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+    else h = ((rn - gn) / d + 4) / 6;
+    return [h * 360, s, l];
+}
+
+function hslToHex([h, s, l]) {
+    const hue = ((h % 360) + 360) % 360;
+    const sat = clamp(s, 0, 1);
+    const light = clamp(l, 0, 1);
+    const c = (1 - Math.abs(2 * light - 1)) * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = light - c / 2;
+    const table = [
+        [c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x],
+    ];
+    const [r, g, b] = table[Math.floor(hue / 60) % 6];
+    return toHex([(r + m) * 255, (g + m) * 255, (b + m) * 255]);
+}
+
+/**
+ * 由主题强调色生成一组书脊配色。
+ * 8 个槽位只在色相 ±24°、明度、饱和度上做偏移，整体仍是同一个主题色系；
+ * 明暗方向跟随主题（深色主题压暗、浅色主题提亮），保证和背景有对比。
+ */
+function buildPalette(accentRgb, bodyRgb) {
+    const [hue, sat] = rgbToHsl(accentRgb);
+    const bodyLight = rgbToHsl(bodyRgb)[2];
+    const dark = bodyLight > 0.5; // 正文是亮色 -> 深色主题
+    const slots = [
+        { hue: -18, sat: 0.86, light: 0.34 },
+        { hue: -12, sat: 0.72, light: 0.46 },
+        { hue: -6, sat: 0.94, light: 0.54 },
+        { hue: 0, sat: 0.8, light: 0.62 },
+        { hue: 6, sat: 0.68, light: 0.7 },
+        { hue: 12, sat: 0.9, light: 0.42 },
+        { hue: 18, sat: 0.6, light: 0.76 },
+        { hue: -24, sat: 0.66, light: 0.58 },
+    ];
+    // 主题强调色往往偏灰，直接拿来会糊成一片；浅色主题提得更多，保证每本书分得开。
+    // 但如果主题本身就是黑白灰，就保持低饱和，只用明度区分，不硬塞颜色进去。
+    const nearGray = sat < 0.14;
+    const baseSat = nearGray ? 0.07 : sat * (dark ? 1.18 : 1.55);
+    return slots.map((slot) => {
+        const light = dark
+            ? clamp(slot.light * 0.78, 0.3, 0.6)
+            : clamp(0.46 + slot.light * 0.42, 0.48, 0.84);
+        const hsl = [hue + slot.hue, clamp(baseSat * (nearGray ? 1 : slot.sat), 0.03, 0.92), light];
+        const base = hslToHex(hsl);
+        const deep = hslToHex([hsl[0], hsl[1], clamp(light - 0.12, 0.12, 0.92)]);
+        // 书脊文字：浅色书脊压深、深色书脊提亮，都由同一色相推导
+        const ink = light > 0.56
+            ? hslToHex([hsl[0], clamp(hsl[1] * 0.9, 0.1, 0.85), clamp(light - 0.42, 0.06, 0.3)])
+            : hslToHex([hsl[0], clamp(hsl[1] * 0.5, 0.05, 0.4), 0.94]);
+        return { base, deep, ink };
+    });
+}
+
+let paletteCache = { key: '', list: null };
+
+function themePalette() {
+    const accent = themeColor(THEME_TOKENS.accent, [150, 175, 195]);
+    const body = themeColor(THEME_TOKENS.body, [235, 235, 235]);
+    const key = `${accent.join(',')}|${body.join(',')}`;
+    if (paletteCache.key !== key || !paletteCache.list) {
+        paletteCache = { key, list: buildPalette(accent, body) };
+    }
+    return paletteCache.list;
+}
 
 const BOOK_SVG = `<svg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
 <rect width="150" height="210" rx="4" fill="#ffffff"/>
@@ -240,8 +358,9 @@ export function onDisable() {
         scope?.classList.remove('wbv-reading');
         scope?.classList.remove('wbv-active');
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-        document.querySelector('.wbv-toast')?.remove();
+        document.getElementById('wbv-portal')?.remove();
         document.querySelectorAll('.wbv-modal-backdrop').forEach((node) => node.remove());
+        portal = null;
     } catch (error) {
         console.warn('[WBV] 清理失败', error);
     }
@@ -293,6 +412,11 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         renderShelf();
     });
     adapter.onDrawerOpen?.(() => refreshBooks());
+    // 主题换了 -> 重新推导书脊配色并重绘
+    adapter.onThemeChanged?.(() => {
+        renderShelf();
+        if (state.reader.open) renderReaderHead();
+    });
 
     await refreshBooks({ loadSelected: true });
     renderGroups();
@@ -426,7 +550,7 @@ function ensureColors() {
     for (const book of state.books) {
         if (!state.colors[book.name]) {
             state.colors[book.name] = {
-                i: Math.floor(Math.random() * PALETTE.length),
+                i: Math.floor(Math.random() * themePalette().length),
                 locked: false,
             };
             changed = true;
@@ -440,11 +564,12 @@ function ensureColors() {
 function paletteOf(name) {
     const entry = state.colors[name];
     if (!entry) {
-        state.colors[name] = { i: Math.floor(Math.random() * PALETTE.length), locked: false };
+        state.colors[name] = { i: Math.floor(Math.random() * themePalette().length), locked: false };
         writeJson(KEYS.colors, state.colors);
     }
+    const list = themePalette();
     const index = Number(state.colors[name]?.i ?? 0);
-    return PALETTE[((index % PALETTE.length) + PALETTE.length) % PALETTE.length];
+    return list[((index % list.length) + list.length) % list.length];
 }
 
 function spineColor(name) {
@@ -735,7 +860,7 @@ function spineBookHtml(book) {
     const active = state.selected === book.name ? 'is-active' : '';
     const dot = book.enabled ? 'on' : 'off';
     return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
-        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name)};--wbv-c2:${spineDeep(book.name)};--wbv-ink:${palette.ink}"
+        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name)};--wbv-c2:${spineDeep(book.name)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}">
         <span class="wbv-spine-dot ${dot}"></span>
         <span class="wbv-spine-title">${esc(book.name)}</span>
@@ -753,7 +878,7 @@ function gridBookHtml(book) {
             <span class="wbv-face-dot ${dot}"></span>
             ${BOOK_SVG}
         </span>
-        <span class="wbv-book-label">${esc(book.name)}<small>${cover ? '封面' : `无封面 · ${palette.label}`}</small></span>
+        <span class="wbv-book-label">${esc(book.name)}<small>${cover ? '封面' : '无封面'}</small></span>
     </button>`;
 }
 
@@ -779,7 +904,7 @@ function detailHtml() {
                 <span>·</span>
                 <span>${state.selectedLoading ? '读取中...' : count === null ? '暂无内容' : `${count} 条目`}</span>
                 <span>·</span>
-                <span>${cover ? '有封面' : `无封面 · ${palette.label}`}</span>
+                <span>${cover ? '有封面' : '无封面'}</span>
             </div>
             ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}<button type="button" data-act="untag" data-group="${esc(group)}" title="从分组移除">×</button></span>`).join('')}</div>` : ''}
             <div class="wbv-detail-actions">
@@ -846,7 +971,7 @@ function renderReaderHead() {
         if (state.reader.loading) parts.push('读取中...');
         else if (count !== null) parts.push(`${count} 条目`);
         if (cover) parts.push('有封面');
-        else parts.push(palette.label);
+        else parts.push('无封面');
         refs.readerMeta.textContent = parts.join(' · ');
     }
 }
@@ -1406,7 +1531,7 @@ async function openCropper(dataUrl) {
             <div class="wbv-crop-empty" data-role="crop-empty">载入图片中...</div>
         </div>
         <div class="wbv-crop-tools">
-            <span style="font-size:10px;color:#a1959c;">缩放</span>
+            <span class="wbv-crop-label">缩放</span>
             <input type="range" min="1" max="4" step="0.01" value="1" data-role="crop-zoom">
             <button class="wbv-btn" type="button" data-role="crop-reset">重置</button>
         </div>
@@ -1651,6 +1776,25 @@ async function openCropper(dataUrl) {
 /* 弹窗与提示                                                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * 弹窗统一挂到 #wbv-portal 里。
+ * SillyTavern 全局样式给 html 加了 transform，position: fixed 的包含块会变成 html，
+ * 直接挂 body 会让弹窗在手机/平板竖屏下偏移到屏幕上方；
+ * Portal 用显式 100vw x 100dvh 撑满视口，弹窗在它内部居中，任何屏幕尺寸都锁死中间。
+ */
+let portal = null;
+
+function ensurePortal() {
+    if (portal && portal.isConnected) return portal;
+    portal = document.getElementById('wbv-portal');
+    if (!portal) {
+        portal = document.createElement('div');
+        portal.id = 'wbv-portal';
+        document.body.appendChild(portal);
+    }
+    return portal;
+}
+
 function openModal(innerHtml, extraClass = '') {
     const backdrop = document.createElement('div');
     backdrop.className = 'wbv-modal-backdrop';
@@ -1658,7 +1802,7 @@ function openModal(innerHtml, extraClass = '') {
     modal.className = `wbv-modal ${extraClass}`.trim();
     modal.innerHTML = innerHtml;
     backdrop.appendChild(modal);
-    document.body.appendChild(backdrop);
+    ensurePortal().appendChild(backdrop);
 
     let closed = false;
     const close = () => {
@@ -1717,11 +1861,12 @@ function promptDialog({ title, text, placeholder = '', value = '', confirm = '�
 
 let toastTimer = null;
 function toast(message) {
-    let node = document.querySelector('.wbv-toast');
+    const host = ensurePortal();
+    let node = host.querySelector('.wbv-toast');
     if (!node) {
         node = document.createElement('div');
         node.className = 'wbv-toast';
-        document.body.appendChild(node);
+        host.appendChild(node);
     }
     node.textContent = message;
     requestAnimationFrame(() => node.classList.add('show'));
@@ -1920,6 +2065,15 @@ function createSillyTavernAdapter({ script, worldInfo }) {
             script.eventSource.on(script.event_types.WORLDINFO_UPDATED, (name, data) => {
                 bookUpdatedCallback?.(name, data);
             });
+        },
+
+        onThemeChanged(callback) {
+            const types = script.event_types || {};
+            const source = script.eventSource;
+            if (!source || typeof source.on !== 'function') return;
+            if (types.THEME_CHANGED) {
+                source.on(types.THEME_CHANGED, debounce(() => callback?.(), 120));
+            }
         },
 
         onDrawerOpen(callback) {
