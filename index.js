@@ -240,7 +240,7 @@ const state = {
         query: '',
         group: null,
         loading: false,
-        entryFiltered: false,
+        openUids: [],
     },
 };
 
@@ -417,6 +417,9 @@ export function onDisable() {
         root?.remove();
         scope?.classList.remove('wbv-reading');
         scope?.classList.remove('wbv-active');
+        scope?.classList.remove('wbv-original');
+        backToShelfBtn?.remove();
+        backToShelfBtn = null;
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
         document.getElementById('wbv-portal')?.remove();
         document.querySelectorAll('.wbv-modal-backdrop').forEach((node) => node.remove());
@@ -454,6 +457,14 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
 
     cacheRefs();
     wireEvents();
+    mountBackToShelfButton();
+
+    // 上次留在原版模式的话，这次打开也直接恢复原版
+    if (readSetting('originalMode', false)) {
+        state.originalSettings = true;
+        scope?.classList.add('wbv-original');
+        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
+    }
 
     adapter.onBooksChanged?.(debounce(() => refreshBooks(), 160));
     adapter.onBookUpdated?.((name, data) => {
@@ -466,6 +477,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         }
         if (state.reader.open && state.reader.name === name) {
             state.reader.data = data || state.reader.data;
+            // 重绘会先快照再灌回未保存的输入，可以放心重绘
             renderTocList();
             renderReaderHead();
         }
@@ -551,11 +563,9 @@ function shellHtml() {
         <div class="wbv-toc-groups" data-role="toc-groups"></div>
         <div data-role="toc-list"></div>
         <div class="wbv-page-hint">
-            <span data-role="page-hint">下方是原版书页，点击条目即可修改</span>
+            <span data-role="page-hint">点击条目就地展开编辑，改完点卡片上的「保存」</span>
             <span style="display:flex;gap:5px;flex:0 0 auto;">
-                <button class="wbv-page-jump" type="button" data-act="clear-entry-filter" data-role="clear-filter" style="display:none;">全部条目</button>
                 <button class="wbv-page-jump" type="button" data-act="new-entry">＋ 新条目</button>
-                <button class="wbv-page-jump" type="button" data-act="scroll-entries">跳到书页</button>
             </span>
         </div>
     </div>
@@ -582,7 +592,6 @@ function cacheRefs() {
     refs.readerName = get('reader-name');
     refs.readerTitle = get('reader-title');
     refs.readerMeta = get('reader-meta');
-    refs.clearFilter = get('clear-filter');
     refs.tocCount = get('toc-count');
     refs.tocSearch = get('toc-search');
     refs.tocGroups = get('toc-groups');
@@ -1066,6 +1075,7 @@ function renderTocGroups() {
 
 function renderTocList() {
     if (!refs.tocList) return;
+    const dirtySnapshots = snapshotDirtyEditors();
     const name = state.reader.name;
     const data = state.reader.data;
     if (!name) {
@@ -1098,6 +1108,7 @@ function renderTocList() {
             disable: Boolean(entry.disable),
             order: Number(entry.order || 0),
             displayIndex: Number(entry.displayIndex ?? entry.uid ?? 0),
+            raw: entry,
         }))
         .filter((entry) => {
             if (groupFilter && (groupMap[entry.uid] || '') !== groupFilter) return false;
@@ -1119,36 +1130,93 @@ function renderTocList() {
         return;
     }
 
+    const openUids = state.reader.openUids;
     const section = (title, list, hint, open) => {
         if (!list.length) return '';
         return `<details class="wbv-toc-section" ${open ? 'open' : ''}>
             <summary>${title} <b>${list.length}</b><span class="wbv-toc-hint">${hint}</span></summary>
-            ${list.map((entry) => tocRowHtml(entry, groupMap)).join('')}
+            ${list.map((entry) => tocRowHtml(entry, groupMap)
+                + (openUids.includes(entry.uid) ? entryEditorHtml(entry.raw) : '')).join('')}
         </details>`;
     };
 
     refs.tocList.innerHTML = [
-        section('已开启', enabled, '点击条目跳转到书页', true),
+        section('已开启', enabled, '点击条目就地展开编辑', true),
         section('未开启', disabled, '点右侧开关可启用', true),
     ].join('');
 
-    if (refs.pageHint) {
-        refs.pageHint.textContent = state.reader.entryFiltered
-            ? '已定位条目，书页只显示匹配项'
-            : '下方是原版书页，点击条目即可修改';
+    restoreDirtyEditors(dirtySnapshots);
+}
+
+/**
+ * 目录重绘保护：重绘前把脏卡片里的输入收集成补丁，重绘后再灌回去。
+ * 否则任何一次 renderTocList（搜索、开关、刷新）都会吞掉用户没保存的输入。
+ */
+function snapshotDirtyEditors() {
+    const snapshots = [];
+    root?.querySelectorAll('.wbv-entry-editor.is-dirty').forEach((card) => {
+        snapshots.push({ uid: card.dataset.uid, patch: collectEntryPatch(card) });
+    });
+    return snapshots;
+}
+
+function applyPatchToCard(card, patch) {
+    const set = (field, value) => {
+        const input = card.querySelector(`[data-field="${field}"]`);
+        if (!input) return;
+        if (input.type === 'checkbox') {
+            input.checked = Boolean(value);
+            input.closest('.wbv-ef-chip')?.classList.toggle('is-on', input.checked);
+        } else {
+            input.value = value ?? '';
+        }
+    };
+    set('comment', patch.comment);
+    set('key', (patch.key || []).join(', '));
+    set('keysecondary', (patch.keysecondary || []).join(', '));
+    set('selectiveLogic', patch.selectiveLogic);
+    set('content', patch.content);
+    set('order', patch.order);
+    set('position', patch.position);
+    set('depth', patch.depth);
+    set('role', patch.role);
+    set('probability', patch.probability);
+    set('scanDepth', patch.scanDepth);
+    set('group', patch.group);
+    set('groupWeight', patch.groupWeight);
+    set('automation_id', patch.automation_id);
+    set('sticky', patch.sticky);
+    set('cooldown', patch.cooldown);
+    set('delay', patch.delay);
+    set('__enabled', !patch.disable);
+    for (const field of ['constant', 'selective', 'vectorized', 'caseSensitive', 'matchWholeWords',
+        'useGroupScoring', 'preventRecursion', 'excludeRecursion', 'delayUntilRecursion']) {
+        set(field, patch[field]);
     }
-    if (refs.clearFilter) {
-        refs.clearFilter.style.display = state.reader.entryFiltered ? '' : 'none';
+    card.classList.add('is-dirty');
+}
+
+/** 属性选择器转义（不依赖 CSS.escape，老 WebView 也能用） */
+function attrSel(value) {
+    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function restoreDirtyEditors(snapshots) {
+    if (!refs.tocList) return;
+    for (const { uid, patch } of snapshots) {
+        const card = refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`);
+        if (card) applyPatchToCard(card, patch);
     }
 }
 
 function tocRowHtml(entry, groupMap) {
     const off = entry.disable ? 'is-off' : '';
+    const opened = state.reader.openUids.includes(entry.uid);
     const title = entryTitle(entry);
     const keys = entry.key.slice(0, 4).map((key) => `#${key}`).join('  ');
     const group = groupMap[entry.uid] || '';
     const badge = entry.constant ? '<span class="wbv-toc-badge constant">常驻</span>' : '<span class="wbv-toc-badge">关键词</span>';
-    return `<div class="wbv-toc-row ${off}" data-act="jump" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="${esc(title)}">
+    return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
         <span class="wbv-toc-main">
             <span class="wbv-toc-dot"></span>
             <span class="wbv-toc-text">
@@ -1160,6 +1228,163 @@ function tocRowHtml(entry, groupMap) {
         <button class="wbv-toc-tag ${group ? 'has-tag' : ''}" type="button" data-act="entry-group" data-uid="${esc(entry.uid)}" title="设置条目分组">${esc(group || '分组')}</button>
         <button class="wbv-toc-switch" type="button" data-act="toggle-entry" data-uid="${esc(entry.uid)}" title="${entry.disable ? '启用条目' : '关闭条目'}" aria-label="切换条目"></button>
     </div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 条目就地编辑器（完整字段，彻底替代原版条目表单）                     */
+/* ------------------------------------------------------------------ */
+
+const POSITION_OPTIONS = [
+    [0, '角色定义之前'],
+    [1, '角色定义之后'],
+    [2, '作者注释 · 顶部'],
+    [3, '作者注释 · 底部'],
+    [4, '按深度插入 (@D)'],
+    [5, '示例消息 · 顶部'],
+    [6, '示例消息 · 底部'],
+];
+
+const ROLE_OPTIONS = [
+    [0, '系统'],
+    [1, '用户'],
+    [2, 'AI'],
+];
+
+const LOGIC_OPTIONS = [
+    [0, '与任一 (AND ANY)'],
+    [3, '与全部 (AND ALL)'],
+    [1, '非全部 (NOT ALL)'],
+    [2, '非任一 (NOT ANY)'],
+];
+
+function selectOptions(options, current) {
+    return options
+        .map(([value, label]) => `<option value="${value}" ${Number(current ?? 0) === value ? 'selected' : ''}>${label}</option>`)
+        .join('');
+}
+
+function keysText(list) {
+    return Array.isArray(list) ? list.join(', ') : '';
+}
+
+/** 开关小胶囊：field 是 data-field 名，checked 决定是否点亮 */
+function switchChip(field, label, checked, title = '') {
+    return `<label class="wbv-ef-chip ${checked ? 'is-on' : ''}" ${title ? `title="${esc(title)}"` : ''}>
+        <input type="checkbox" data-field="${field}" ${checked ? 'checked' : ''} hidden>
+        <span>${esc(label)}</span>
+    </label>`;
+}
+
+/** 数字/文本小输入格 */
+function fieldCell(label, field, value, { type = 'text', min, max, placeholder = '' } = {}) {
+    const bounds = `${min !== undefined ? ` min="${min}"` : ''}${max !== undefined ? ` max="${max}"` : ''}`;
+    return `<label class="wbv-ef">
+        <span>${esc(label)}</span>
+        <input type="${type}" data-field="${field}" value="${esc(value ?? '')}"${bounds} placeholder="${esc(placeholder)}">
+    </label>`;
+}
+
+function entryEditorHtml(entry) {
+    const uid = entry.uid;
+    const num = (value, fallback = '') => (value === undefined || value === null ? fallback : value);
+
+    return `<div class="wbv-entry-editor" data-uid="${esc(uid)}">
+        <label class="wbv-ef wbv-ef-wide">
+            <span>标题 / 备注</span>
+            <input type="text" data-field="comment" value="${esc(entry.comment || '')}" placeholder="这条设定叫什么">
+        </label>
+        <div class="wbv-ef-grid">
+            ${fieldCell('主关键词（逗号分隔）', 'key', keysText(entry.key))}
+            ${fieldCell('次要关键词', 'keysecondary', keysText(entry.keysecondary))}
+            <label class="wbv-ef">
+                <span>次要关键词逻辑</span>
+                <select data-field="selectiveLogic">${selectOptions(LOGIC_OPTIONS, entry.selectiveLogic)}</select>
+            </label>
+            ${fieldCell('插入顺序', 'order', num(entry.order, 100), { type: 'number' })}
+            <label class="wbv-ef">
+                <span>插入位置</span>
+                <select data-field="position">${selectOptions(POSITION_OPTIONS, entry.position)}</select>
+            </label>
+            ${fieldCell('@D 深度', 'depth', num(entry.depth, 4), { type: 'number', min: 0 })}
+            <label class="wbv-ef">
+                <span>@D 角色</span>
+                <select data-field="role">${selectOptions(ROLE_OPTIONS, entry.role)}</select>
+            </label>
+            ${fieldCell('概率 %', 'probability', num(entry.probability, 100), { type: 'number', min: 0, max: 100 })}
+            ${fieldCell('扫描深度', 'scanDepth', num(entry.scanDepth), { type: 'number', min: 0, placeholder: '跟随全局' })}
+            ${fieldCell('分组', 'group', entry.group || '')}
+            ${fieldCell('分组权重', 'groupWeight', num(entry.groupWeight, 100), { type: 'number' })}
+            ${fieldCell('自动化 ID', 'automation_id', entry.automation_id || '')}
+            ${fieldCell('Sticky', 'sticky', num(entry.sticky, 0), { type: 'number', min: 0 })}
+            ${fieldCell('Cooldown', 'cooldown', num(entry.cooldown, 0), { type: 'number', min: 0 })}
+            ${fieldCell('Delay', 'delay', num(entry.delay, 0), { type: 'number', min: 0 })}
+        </div>
+        <label class="wbv-ef wbv-ef-wide">
+            <span>内容</span>
+            <textarea data-field="content" rows="7" placeholder="这条设定的正文">${esc(entry.content || '')}</textarea>
+        </label>
+        <div class="wbv-ef-switches">
+            ${switchChip('__enabled', '启用条目', !entry.disable)}
+            ${switchChip('constant', '常驻 🔵', Boolean(entry.constant), '常驻条目始终注入')}
+            ${switchChip('selective', '选择性 🟢', Boolean(entry.selective), '需要次要关键词配合触发')}
+            ${switchChip('vectorized', '向量检索 🔗', Boolean(entry.vectorized))}
+            ${switchChip('caseSensitive', '大小写敏感', Boolean(entry.caseSensitive))}
+            ${switchChip('matchWholeWords', '全词匹配', Boolean(entry.matchWholeWords))}
+            ${switchChip('useGroupScoring', '分组评分', Boolean(entry.useGroupScoring))}
+            ${switchChip('preventRecursion', '防递归', Boolean(entry.preventRecursion), '本条目激活的内容不再触发其他条目')}
+            ${switchChip('excludeRecursion', '排除递归', Boolean(entry.excludeRecursion), '本条目不被其他条目的内容触发')}
+            ${switchChip('delayUntilRecursion', '延迟到递归', Boolean(entry.delayUntilRecursion))}
+        </div>
+        <div class="wbv-ef-actions">
+            <span class="wbv-ef-dirty-hint">有未保存的修改</span>
+            <button class="wbv-btn danger" type="button" data-act="delete-entry" data-uid="${esc(uid)}">删除条目</button>
+            <button class="wbv-btn primary" type="button" data-act="save-entry" data-uid="${esc(uid)}">保存</button>
+        </div>
+    </div>`;
+}
+
+/** 从一张展开的编辑卡片里收集所有字段，拼成写回世界书的补丁 */
+function collectEntryPatch(card) {
+    const get = (field) => card.querySelector(`[data-field="${field}"]`);
+    const text = (field) => get(field)?.value ?? '';
+    const num = (field, fallback) => {
+        const raw = get(field)?.value;
+        if (raw === '' || raw === undefined) return fallback;
+        const value = Number(raw);
+        return Number.isFinite(value) ? value : fallback;
+    };
+    const checked = (field) => Boolean(get(field)?.checked);
+    const keys = (field) => text(field).split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+
+    return {
+        comment: text('comment'),
+        key: keys('key'),
+        keysecondary: keys('keysecondary'),
+        selectiveLogic: num('selectiveLogic', 0),
+        content: text('content'),
+        order: num('order', 100),
+        position: num('position', 0),
+        depth: num('depth', 4),
+        role: num('role', 0),
+        probability: clamp(num('probability', 100), 0, 100),
+        scanDepth: num('scanDepth', null),
+        group: text('group').trim(),
+        groupWeight: num('groupWeight', 100),
+        automation_id: text('automation_id').trim(),
+        sticky: num('sticky', 0),
+        cooldown: num('cooldown', 0),
+        delay: num('delay', 0),
+        disable: !checked('__enabled'),
+        constant: checked('constant'),
+        selective: checked('selective'),
+        vectorized: checked('vectorized'),
+        caseSensitive: checked('caseSensitive'),
+        matchWholeWords: checked('matchWholeWords'),
+        useGroupScoring: checked('useGroupScoring'),
+        preventRecursion: checked('preventRecursion'),
+        excludeRecursion: checked('excludeRecursion'),
+        delayUntilRecursion: checked('delayUntilRecursion'),
+    };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1187,7 +1412,18 @@ async function onRootClick(event) {
     }
 }
 
+/** 编辑卡片里的输入有改动：标脏 + 同步开关胶囊的点亮态 */
+function markEditorDirty(target) {
+    const card = target.closest?.('.wbv-entry-editor');
+    if (!card || !target.dataset.field) return;
+    card.classList.add('is-dirty');
+    if (target.type === 'checkbox') {
+        target.closest('.wbv-ef-chip')?.classList.toggle('is-on', target.checked);
+    }
+}
+
 function onRootInput(event) {
+    markEditorDirty(event.target);
     const role = event.target.dataset.role;
     if (role === 'shelf-search') {
         state.query = event.target.value;
@@ -1201,6 +1437,7 @@ function onRootInput(event) {
 }
 
 function onRootChange(event) {
+    markEditorDirty(event.target);
     const role = event.target.dataset.role;
     if (role === 'spine-color') {
         const name = state.selected;
@@ -1266,10 +1503,8 @@ async function handleAction(action, el) {
             renderShelf();
             return;
         case 'original':
-            state.originalSettings = !state.originalSettings;
-            adapter.showOriginalSettings?.(state.originalSettings);
-            renderToolbar();
-            toast(state.originalSettings ? '已显示原版全局设置' : '已收起原版全局设置');
+            if (state.originalSettings) exitOriginalMode();
+            else enterOriginalMode();
             return;
         case 'create':
             state.pendingSelectNew = true;
@@ -1345,8 +1580,24 @@ async function handleAction(action, el) {
         case 'reader-refresh':
             await refreshReader();
             return;
-        case 'jump':
-            await jumpToEntry(uid);
+        case 'toggle-editor': {
+            if (uid === undefined) return;
+            const list = state.reader.openUids;
+            const index = list.indexOf(Number(uid));
+            if (index >= 0) list.splice(index, 1);
+            else list.push(Number(uid));
+            renderTocList();
+            if (index < 0) {
+                root.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)
+                    ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+            }
+            return;
+        }
+        case 'save-entry':
+            await saveEntryFromCard(uid, el);
+            return;
+        case 'delete-entry':
+            await deleteEntryFromCard(uid);
             return;
         case 'toggle-entry':
             await toggleEntry(uid);
@@ -1377,22 +1628,29 @@ async function handleAction(action, el) {
             renderTocGroups();
             renderTocList();
             return;
-        case 'scroll-entries': {
-            const list = document.getElementById('world_popup_entries_list');
-            list?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        case 'new-entry': {
+            if (!state.reader.name) return;
+            const data = await adapter.newEntry?.(state.reader.name);
+            if (data?.entries) {
+                state.reader.data = data;
+                state.selectedData = data;
+                // 自动展开刚建好的那条，直接开始写
+                const newest = Object.values(data.entries)
+                    .filter((entry) => entry && typeof entry === 'object')
+                    .sort((a, b) => Number(b.uid) - Number(a.uid))[0];
+                if (newest && !state.reader.openUids.includes(Number(newest.uid))) {
+                    state.reader.openUids.push(Number(newest.uid));
+                }
+                state.reader.loading = false;
+                renderReader();
+                root.querySelector(`.wbv-entry-editor[data-uid="${attrSel(newest?.uid ?? '')}"]`)
+                    ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+                toast('已新建条目，写完点「保存」');
+            } else {
+                await refreshReader({ silent: true });
+            }
             return;
         }
-        case 'clear-entry-filter':
-            state.reader.entryFiltered = false;
-            await adapter.setOriginalEntrySearch?.('');
-            renderTocList();
-            toast('已显示全部书页');
-            return;
-        case 'new-entry':
-            if (!state.reader.name) return;
-            await adapter.newEntry?.(state.reader.name);
-            await refreshReader({ silent: true });
-            return;
         case 'cover':
             if (!state.selected) return;
             refs.coverFile?.click();
@@ -1475,7 +1733,7 @@ async function enterReader(name) {
     state.reader.name = name;
     state.reader.query = '';
     state.reader.group = null;
-    state.reader.entryFiltered = false;
+    state.reader.openUids = [];
     state.reader.loading = true;
     state.reader.data = null;
     if (refs.tocSearch) refs.tocSearch.value = '';
@@ -1485,7 +1743,6 @@ async function enterReader(name) {
     try {
         state.reader.data = await adapter.openBook(name);
         state.selectedData = state.reader.data;
-        adapter.setOriginalEntrySearch?.('');
     } catch (error) {
         console.error('[WBV] 打开书页失败', error);
     }
@@ -1500,9 +1757,8 @@ function exitReader() {
     state.reader.open = false;
     state.reader.name = null;
     state.reader.data = null;
-    state.reader.entryFiltered = false;
+    state.reader.openUids = [];
     scope?.classList.remove('wbv-reading');
-    adapter.setOriginalEntrySearch?.('');
     renderTop();
     renderShelf();
     toast('回到书架');
@@ -1518,8 +1774,6 @@ async function refreshReader({ silent = false } = {}) {
         if (!data) data = await adapter.openBook(name);
         state.reader.data = data || state.reader.data;
         state.selectedData = state.reader.data;
-        state.reader.entryFiltered = false;
-        await adapter.setOriginalEntrySearch?.('');
         if (!silent) toast('目录已刷新');
     } catch (error) {
         console.error('[WBV] 刷新目录失败', error);
@@ -1529,17 +1783,99 @@ async function refreshReader({ silent = false } = {}) {
     renderReader();
 }
 
-async function jumpToEntry(uid) {
+/** 保存一张展开的条目卡片：收集字段 -> 写回世界书 -> 用最新数据重绘 */
+async function saveEntryFromCard(uid, el) {
+    const name = state.reader.name;
+    const card = el?.closest('.wbv-entry-editor');
+    if (!name || !card || uid === undefined) return;
+    const patch = collectEntryPatch(card);
+    try {
+        const data = await adapter.saveEntry?.(name, uid, patch);
+        if (!data) {
+            toast('保存失败，条目可能已不存在');
+            return;
+        }
+        state.reader.data = data;
+        state.selectedData = data;
+        card.classList.remove('is-dirty');
+        renderTocList();
+        renderReaderHead();
+        renderShelf();
+        toast('已保存');
+    } catch (error) {
+        console.error('[WBV] 保存条目失败', error);
+        toast('保存失败，请重试');
+    }
+}
+
+async function deleteEntryFromCard(uid) {
     const name = state.reader.name;
     if (!name || uid === undefined) return;
-    const ok = await adapter.jumpToEntry?.(name, uid);
-    if (ok) {
-        state.reader.entryFiltered = true;
+    const entry = state.reader.data?.entries?.[uid];
+    const ok = await confirmDialog({
+        title: '删除条目',
+        text: `确定删除「${entry ? entryTitle(entry) : `条目 ${uid}`}」吗？这个操作不能撤销。`,
+        confirm: '删除',
+        danger: true,
+    });
+    if (!ok) return;
+    try {
+        const data = await adapter.deleteEntry?.(name, uid);
+        if (data) {
+            state.reader.data = data;
+            state.selectedData = data;
+        }
+        state.reader.openUids = state.reader.openUids.filter((id) => id !== Number(uid));
         renderTocList();
-        toast('已翻到该条目');
-    } else {
-        toast('没找到这个条目，试试刷新目录');
+        renderReaderHead();
+        renderShelf();
+        toast('条目已删除');
+    } catch (error) {
+        console.error('[WBV] 删除条目失败', error);
+        toast('删除失败，请重试');
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 原版模式：彻底恢复原版界面，右上角留「回到书架」胶囊                  */
+/* ------------------------------------------------------------------ */
+
+let backToShelfBtn = null;
+
+/** 在原版面板右上角挂一个浮动胶囊，随时切回书架模式 */
+function mountBackToShelfButton() {
+    if (!scope || (backToShelfBtn && backToShelfBtn.isConnected)) return;
+    backToShelfBtn = document.createElement('button');
+    backToShelfBtn.type = 'button';
+    backToShelfBtn.className = 'wbv-back-shelf';
+    backToShelfBtn.textContent = '📚 书架模式';
+    backToShelfBtn.title = '回到书架模式';
+    backToShelfBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        exitOriginalMode();
+    });
+    scope.appendChild(backToShelfBtn);
+}
+
+function enterOriginalMode() {
+    if (state.reader.open) exitReader();
+    state.originalSettings = true;
+    writeSetting('originalMode', true);
+    scope?.classList.remove('wbv-reading');
+    scope?.classList.add('wbv-original');
+    document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
+    renderToolbar();
+    toast('已恢复原版界面，右上角可切回书架');
+}
+
+function exitOriginalMode() {
+    state.originalSettings = false;
+    writeSetting('originalMode', false);
+    scope?.classList.remove('wbv-original');
+    document.getElementById('wiTopBlock')?.classList.add('wbv-original-hidden');
+    renderToolbar();
+    toast('回到书架模式');
 }
 
 async function toggleEntry(uid) {
@@ -1940,6 +2276,35 @@ function promptDialog({ title, text, placeholder = '', value = '', confirm = '�
     });
 }
 
+function confirmDialog({ title, text, confirm = '确定', danger = false }) {
+    const { backdrop, body, close } = openModal(`
+        <h3>${esc(title)}</h3>
+        <p>${esc(text)}</p>
+        <div class="wbv-modal-actions">
+            <button type="button" data-role="confirm-cancel">取消</button>
+            <button type="button" class="primary ${danger ? 'is-danger' : ''}" data-role="confirm-ok">${esc(confirm)}</button>
+        </div>
+    `);
+
+    const ok = body.querySelector('[data-role="confirm-ok"]');
+    const cancel = body.querySelector('[data-role="confirm-cancel"]');
+
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            close();
+            resolve(result);
+        };
+        ok.addEventListener('click', () => finish(true));
+        cancel.addEventListener('click', () => finish(false));
+        backdrop.addEventListener('click', (event) => {
+            if (event.target === backdrop) finish(false);
+        });
+    });
+}
+
 let toastTimer = null;
 function toast(message) {
     const host = ensurePortal();
@@ -1979,7 +2344,6 @@ function createSillyTavernAdapter({ script, worldInfo }) {
     };
 
     const editorSelect = () => document.getElementById('world_editor_select');
-    const originalSearch = () => document.getElementById('world_info_search');
 
     async function openBook(name) {
         const index = worldNames().indexOf(name);
@@ -2056,39 +2420,21 @@ function createSillyTavernAdapter({ script, worldInfo }) {
             return await worldInfo.loadWorldInfo(name);
         },
 
-        async jumpToEntry(name, uid) {
+        /** 把一张编辑卡片收集到的补丁写进条目并落盘，返回最新数据 */
+        async saveEntry(name, uid, patch) {
             const data = await worldInfo.loadWorldInfo(name);
-            const entry = data?.entries?.[uid];
-            const search = originalSearch();
-            if (!entry || !search) return false;
-
-            const needle = String(entry.comment || '').trim()
-                || (Array.isArray(entry.key) && entry.key.length ? entry.key[0] : '')
-                || String(entry.content || '').trim().slice(0, 24);
-
-            if (!needle) return false;
-            search.value = needle;
-            search.dispatchEvent(new Event('input', { bubbles: true }));
-            await sleep(460);
-
-            const row = document.querySelector(`#world_popup_entries_list .world_entry[uid="${uid}"]`);
-            if (!row) return false;
-
-            const icon = row.querySelector('.inline-drawer-icon');
-            if (icon?.classList.contains('down')) {
-                row.querySelector('.inline-drawer-toggle')?.click();
-            }
-            row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            row.classList.add('wbv-flash');
-            setTimeout(() => row.classList.remove('wbv-flash'), 1500);
-            return true;
+            if (!data?.entries?.[uid]) return null;
+            Object.assign(data.entries[uid], patch);
+            await worldInfo.saveWorldInfo(name, data, true);
+            return await worldInfo.loadWorldInfo(name);
         },
 
-        async setOriginalEntrySearch(query) {
-            const search = originalSearch();
-            if (!search) return;
-            search.value = query;
-            search.dispatchEvent(new Event('input', { bubbles: true }));
+        async deleteEntry(name, uid) {
+            const data = await worldInfo.loadWorldInfo(name);
+            if (!data?.entries?.[uid]) return null;
+            delete data.entries[uid];
+            await worldInfo.saveWorldInfo(name, data, true);
+            return await worldInfo.loadWorldInfo(name);
         },
 
         async createBook() {
@@ -2124,11 +2470,6 @@ function createSillyTavernAdapter({ script, worldInfo }) {
             document.getElementById('world_popup_new')?.click();
             await sleep(260);
             return await worldInfo.loadWorldInfo(name);
-        },
-
-        showOriginalSettings(show) {
-            const top = document.getElementById('wiTopBlock');
-            top?.classList.toggle('wbv-original-hidden', !show);
         },
 
         onBooksChanged(callback) {
