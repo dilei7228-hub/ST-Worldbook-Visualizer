@@ -48,6 +48,7 @@
     --wbv-gl1: rgba(255, 255, 255, 0.1);
     --wbv-gl2: rgba(255, 255, 255, 0.2);
     --wbv-gl3: rgba(255, 255, 255, 0.32);
+    --wbv-gl4: rgba(255, 255, 255, 0.5);
 
     --wbv-radius: 18px;
 }
@@ -466,15 +467,53 @@
 
 #wbv-root .wbv-shelf-plank {
     position: relative;
-    height: 15px;
-    margin: 0 1px;
-    border-radius: 0 0 9px 9px;
-    background: linear-gradient(180deg, var(--wbv-s5), var(--wbv-s3));
-    border-top: 1px solid var(--wbv-gl2);
+    height: 24px;
+    margin: 0 1px -1px;
+    border-radius: 3px 3px 12px 12px;
+    /* 一块压出来的玻璃板：顶面亮、板体透、底边收暗 */
+    background:
+        /* 顶面镜面反光：深色主题最明显 */
+        linear-gradient(180deg, var(--wbv-gl4) 0, var(--wbv-gl2) 6%, transparent 17%),
+        /* 板体用文字色的极低透明度：深色主题泛白、浅色主题泛灰，两边都浮得起来 */
+        linear-gradient(180deg, var(--wbv-h1) 0, var(--wbv-h1) 58%, var(--wbv-h2) 100%),
+        var(--wbv-s1);
+    border: 1px solid var(--wbv-h2);
+    border-top-color: var(--wbv-h3);
     box-shadow:
-        0 10px 20px -12px var(--wbv-sh2),
-        inset 0 1px 0 var(--wbv-gl2),
-        inset 0 -3px 5px var(--wbv-sh1);
+        inset 0 1px 0 var(--wbv-gl3),
+        inset 0 -1px 0 var(--wbv-h3),
+        inset 0 -12px 14px -14px var(--wbv-sh3),
+        0 10px 18px -13px var(--wbv-sh2);
+    backdrop-filter: blur(12px) saturate(1.25);
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
+    overflow: hidden;
+}
+
+/* 玻璃棱：顶面被灯扫亮的那一道，带一点柔光 */
+#wbv-root .wbv-shelf-plank::before {
+    content: '';
+    position: absolute;
+    left: 2%;
+    right: 2%;
+    top: 0;
+    height: 7px;
+    pointer-events: none;
+    background: linear-gradient(180deg, var(--wbv-gl3), transparent);
+    filter: blur(0.5px);
+}
+
+/* 板体内部的斜向反光 + 前立面暗边，撑出厚度 */
+#wbv-root .wbv-shelf-plank::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        /* 前立面：底部压暗一条，像玻璃的切口 */
+        linear-gradient(180deg, transparent 62%, var(--wbv-sh1) 100%),
+        /* 两道斜向反光，像光从侧面穿过玻璃 */
+        linear-gradient(104deg, transparent 4%, var(--wbv-gl2) 20%, transparent 34%, transparent 56%, var(--wbv-gl1) 70%, transparent 86%);
+    opacity: 0.9;
 }
 
 #wbv-root .wbv-spine {
@@ -808,6 +847,19 @@
 #wbv-root .wbv-btn:hover {
     transform: translateY(-1px);
     background: var(--wbv-s5);
+}
+
+/* 「跟随主题」当前已生效时的样子：不再可点，但看得出是选中态 */
+#wbv-root .wbv-btn.is-on {
+    color: var(--wbv-ink);
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+    font-weight: 600;
+}
+
+#wbv-root .wbv-btn[disabled] {
+    cursor: default;
+    transform: none;
 }
 
 #wbv-root .wbv-btn.primary {

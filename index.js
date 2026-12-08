@@ -899,7 +899,8 @@ function detailHtml(slice) {
     const enabled = isEnabled(name);
     const count = countEntries(state.selectedData);
     const tags = groupsOfBook(name);
-    const locked = Boolean(state.colors[name]?.locked);
+    // 有没有手动指定过侧封颜色（包括从封面自动取的那一档）
+    const custom = Boolean(state.spines[name]);
     const style = `--wbv-c:${palette.base};${cover ? `--wbv-cover:url('${cover}');` : ''}`;
 
     return `<div class="wbv-detail">
@@ -917,11 +918,12 @@ function detailHtml(slice) {
             ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}<button type="button" data-act="untag" data-group="${esc(group)}" title="从分组移除">×</button></span>`).join('')}</div>` : ''}
             <div class="wbv-detail-actions">
                 <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
-                <label class="wbv-colorbtn ${locked ? 'locked' : ''}">
+                <label class="wbv-colorbtn" title="手动指定这本书的侧封颜色">
                     侧封颜色
-                    <input type="color" data-role="spine-color" value="${spineColor(name, slice)}" ${locked ? 'disabled' : ''}>
+                    <input type="color" data-role="spine-color" value="${spineColor(name, slice)}">
                 </label>
-                ${locked ? '<button class="wbv-btn" type="button" data-act="unlock">解锁</button>' : ''}
+                <button class="wbv-btn ${custom ? '' : 'is-on'}" type="button" data-act="follow-theme"
+                    ${custom ? '' : 'disabled'} title="清除手动颜色，回到跟随主题的深浅渐变">跟随主题</button>
                 ${cover ? '<button class="wbv-btn" type="button" data-act="remove-cover">移除封面</button>' : ''}
                 <button class="wbv-btn primary" type="button" data-act="read">进入阅读</button>
             </div>
@@ -1144,7 +1146,10 @@ function onRootChange(event) {
         const name = state.selected;
         if (!name) return;
         state.spines[name] = event.target.value;
+        if (!state.colors[name]) state.colors[name] = { locked: true };
+        state.colors[name].locked = true;
         writeJson(KEYS.spines, state.spines);
+        writeJson(KEYS.colors, state.colors);
         renderShelf();
         if (state.reader.open) renderReaderHead();
         toast('侧封颜色已保存');
@@ -1342,13 +1347,19 @@ async function handleAction(action, el) {
             if (state.reader.open) renderReaderHead();
             toast('封面已移除');
             return;
-        case 'unlock':
+        case 'follow-theme':
+        case 'unlock': {
             if (!state.selected) return;
+            // 之前只把 locked 置回 false，手动颜色还留在 state.spines 里，所以永远回不去
+            delete state.spines[state.selected];
             if (state.colors[state.selected]) state.colors[state.selected].locked = false;
+            writeJson(KEYS.spines, state.spines);
             writeJson(KEYS.colors, state.colors);
             renderShelf();
-            toast('侧封颜色已解锁');
+            if (state.reader.open) renderReaderHead();
+            toast('已恢复跟随主题');
             return;
+        }
         case 'rename':
             if (!state.selected) return;
             state.pendingRenameFrom = state.selected;
