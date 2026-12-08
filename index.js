@@ -10,14 +10,23 @@
 /* ------------------------------------------------------------------ */
 /* 主题配色                                                            */
 /*                                                                     */
-/* 不再写死马卡龙色板：每本书的颜色由当前主题的强调色                */
-/* （--SmartThemeQuoteColor）实时推导。整排共用同一个色相，只用明度   */
-/* 从浅到深分档，黑白主题则退化成纯灰阶，所以换主题时书架会跟着变，    */
-/* 也不会出现和美化打架的固定颜色。                                   */
+/* 不再写死马卡龙色板：每本书的颜色由当前主题的「主色」实时推导，      */
+/* 整排共用同一个色相，只用明度从浅到深分档，黑白主题则退化成纯灰阶。  */
+/*                                                                     */
+/* 主色只看结构性颜色（面板底色 → 聊天底色 → 正文色 → 边框），        */
+/* 刻意不看 --SmartThemeQuoteColor：那是引用文字的装饰色，很多纯黑白   */
+/* 主题会把它设成粉色，拿它染书脊会让整排书变粉。                      */
 /* ------------------------------------------------------------------ */
 
+/* 结构性颜色，按代表性从强到弱排列 */
+const HUE_TOKENS = [
+    '--SmartThemeBlurTintColor',
+    '--SmartThemeChatTintColor',
+    '--SmartThemeBodyColor',
+    '--SmartThemeBorderColor',
+];
+
 const THEME_TOKENS = {
-    accent: ['--SmartThemeQuoteColor', '--SmartThemeEmColor', '--SmartThemeBodyColor'],
     body: ['--SmartThemeBodyColor'],
     tint: ['--SmartThemeBlurTintColor', '--SmartThemeChatTintColor'],
 };
@@ -59,6 +68,39 @@ function themeColor(names, fallback) {
     return fallback;
 }
 
+/** 取出颜色字符串里的 alpha，取不到按 1 算 */
+function alphaOf(value) {
+    const match = String(value || '').match(/rgba?\([^)]*?,\s*([0-9.]+)\s*\)/);
+    if (!match) return 1;
+    const alpha = Number.parseFloat(match[1]);
+    return Number.isNaN(alpha) ? 1 : alpha;
+}
+
+/**
+ * 主题主色：按代表性从强到弱扫一遍结构性颜色，取第一个「看得出颜色」的。
+ * 全都很灰就说明这是黑白主题，直接返回中性灰，交给 buildPalette 走灰阶。
+ */
+function themeMainColor() {
+    const roots = [document.documentElement, document.body].filter(Boolean);
+    for (const node of roots) {
+        const style = getComputedStyle(node);
+        for (const name of HUE_TOKENS) {
+            const raw = style.getPropertyValue(name);
+            const rgb = parseCssColor(raw);
+            if (!rgb) continue;
+            if (alphaOf(raw) < 0.2) continue; // 全透明的底色代表不了主题
+            if (chromaOf(rgb) >= 0.035) return rgb;
+        }
+    }
+    return [190, 190, 190];
+}
+
+/** 色度：max-min。比 HSL 饱和度可靠 —— 近白/近黑的 HSL 饱和度会虚高，
+ *  比如 #fcfaf7 这种米白算出来有 45%，但看上去就是白的。 */
+function chromaOf([r, g, b]) {
+    return (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+}
+
 function rgbToHsl([r, g, b]) {
     const rn = r / 255;
     const gn = g / 255;
@@ -96,18 +138,20 @@ function hslToHex([h, s, l]) {
  * 只有一条色相，区分全靠明度：从最浅到最深等距取 8 档，像同一本书的不同印次。
  * - 主题是黑白灰时，色相本身没有意义（纯白的 HSL 色相恒为 0，硬做偏移会跑出
  *   粉/橙/蓝这些杂色），所以直接走中性灰阶，一点颜色都不掺。
- * - 主题有明确强调色时只借用它的色相，饱和度压到 0.3 以下，避免刺眼。
+ * - 主题有主色时只借用它的色相，饱和度由主题自身的色度决定，上限 0.3。
  * - 明度范围跟着背景走：深色主题整体压暗但保底 0.30，浅色主题整体提亮但封顶 0.88，
  *   两端都留出和背景的对比，最深/最浅的书不会糊进背景。
  */
 const RAMP_STEPS = 8;
 
-function buildPalette(accentRgb, bgRgb) {
-    const [hue, sat] = rgbToHsl(accentRgb);
+function buildPalette(mainRgb, bgRgb) {
+    const [hue] = rgbToHsl(mainRgb);
     const bgLight = rgbToHsl(bgRgb)[2];
     const dark = bgLight < 0.5;
-    const neutral = sat < 0.15;
-    const usedSat = neutral ? 0 : Math.min(sat, 0.3);
+    // 主题本身有多彩，书脊就跟着有多彩；黑白主题色度为 0，直接走灰阶
+    const chroma = chromaOf(mainRgb);
+    const neutral = chroma < 0.035;
+    const usedSat = neutral ? 0 : clamp(chroma * 3, 0.05, 0.3);
     // 两端都往中间收一点：最浅的书不会糊进浅色面板，最深的书也不会糊进深色面板
     const top = dark ? 0.85 : 0.85;
     const bottom = dark ? 0.29 : 0.33;
@@ -129,13 +173,26 @@ function buildPalette(accentRgb, bgRgb) {
 let paletteCache = { key: '', list: null };
 
 function themePalette() {
-    const accent = themeColor(THEME_TOKENS.accent, [190, 190, 190]);
+    const main = themeMainColor();
     const bg = themeColor(THEME_TOKENS.tint, null) || themeColor(THEME_TOKENS.body, [235, 235, 235]);
-    const key = `${accent.join(',')}|${bg.join(',')}`;
+    const key = `${main.join(',')}|${bg.join(',')}`;
     if (paletteCache.key !== key || !paletteCache.list) {
-        paletteCache = { key, list: buildPalette(accent, bg) };
+        paletteCache = { key, list: buildPalette(main, bg) };
     }
     return paletteCache.list;
+}
+
+/**
+ * 黑白主题下，主题自带的引用色往往还是彩色的（比如粉色）。
+ * 这时候把插件自己的强调色也收成中性，避免书架是灰的、按钮却是粉的。
+ */
+function applyAccent() {
+    const neutral = chromaOf(themeMainColor()) < 0.035;
+    for (const node of [root, portal]) {
+        if (!node) continue;
+        if (neutral) node.style.setProperty('--wbv-accent', 'var(--wbv-ink)');
+        else node.style.removeProperty('--wbv-accent');
+    }
 }
 
 const BOOK_SVG = `<svg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -417,10 +474,13 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     adapter.onDrawerOpen?.(() => refreshBooks());
     // 主题换了 -> 重新推导书脊配色并重绘
     adapter.onThemeChanged?.(() => {
+        paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
+        applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
     });
 
+    applyAccent();
     await refreshBooks({ loadSelected: true });
     renderGroups();
     renderToolbar();
@@ -1811,6 +1871,8 @@ function ensurePortal() {
         portal.id = 'wbv-portal';
         document.body.appendChild(portal);
     }
+    // portal 是懒创建的，初始化那会儿还不存在，这里补一次强调色
+    applyAccent();
     return portal;
 }
 

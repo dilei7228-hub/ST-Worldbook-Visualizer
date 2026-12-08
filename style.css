@@ -1519,10 +1519,11 @@
 }
 
 .wbv-modal-actions button.primary {
-    color: var(--wbv-ink);
+    /* 实心主按钮：墨色底 + 面板色字，黑白主题和彩色主题都不会糊在一起 */
+    color: var(--wbv-tint);
     font-weight: 600;
-    background: linear-gradient(160deg, var(--wbv-a1), var(--wbv-accent));
-    border-color: var(--wbv-a3);
+    background: var(--wbv-ink);
+    border-color: var(--wbv-ink);
 }
 
 /* ---------- 裁切器 ---------- */
