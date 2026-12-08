@@ -11,13 +11,15 @@
 /* 主题配色                                                            */
 /*                                                                     */
 /* 不再写死马卡龙色板：每本书的颜色由当前主题的强调色                */
-/* （--SmartThemeQuoteColor）实时推导，只在明度/色相上做小幅偏移，    */
-/* 所以换主题时书架会跟着变，也不会出现和美化打架的固定颜色。          */
+/* （--SmartThemeQuoteColor）实时推导。整排共用同一个色相，只用明度   */
+/* 从浅到深分档，黑白主题则退化成纯灰阶，所以换主题时书架会跟着变，    */
+/* 也不会出现和美化打架的固定颜色。                                   */
 /* ------------------------------------------------------------------ */
 
 const THEME_TOKENS = {
     accent: ['--SmartThemeQuoteColor', '--SmartThemeEmColor', '--SmartThemeBodyColor'],
     body: ['--SmartThemeBodyColor'],
+    tint: ['--SmartThemeBlurTintColor', '--SmartThemeChatTintColor'],
 };
 
 let probeContext = null;
@@ -28,10 +30,12 @@ function parseCssColor(value) {
     if (!text) return null;
     try {
         probeContext = probeContext || document.createElement('canvas').getContext('2d');
-        probeContext.fillStyle = '#000000';
+        // 用一个哨兵值：颜色非法时 canvas 会原样保留它，就能识别出解析失败
+        probeContext.fillStyle = '#010203';
         probeContext.fillStyle = text;
         const normalized = probeContext.fillStyle;
         if (typeof normalized !== 'string') return null;
+        if (normalized === '#010203') return null;
         if (normalized.startsWith('#')) return parseHex(normalized);
         const match = normalized.match(/rgba?\(([^)]+)\)/);
         if (!match) return null;
@@ -87,39 +91,37 @@ function hslToHex([h, s, l]) {
 }
 
 /**
- * 由主题强调色生成一组书脊配色。
- * 8 个槽位只在色相 ±24°、明度、饱和度上做偏移，整体仍是同一个主题色系；
- * 明暗方向跟随主题（深色主题压暗、浅色主题提亮），保证和背景有对比。
+ * 由主题主色生成一组书脊配色。
+ *
+ * 只有一条色相，区分全靠明度：从最浅到最深等距取 8 档，像同一本书的不同印次。
+ * - 主题是黑白灰时，色相本身没有意义（纯白的 HSL 色相恒为 0，硬做偏移会跑出
+ *   粉/橙/蓝这些杂色），所以直接走中性灰阶，一点颜色都不掺。
+ * - 主题有明确强调色时只借用它的色相，饱和度压到 0.3 以下，避免刺眼。
+ * - 明度范围跟着背景走：深色主题整体压暗但保底 0.30，浅色主题整体提亮但封顶 0.88，
+ *   两端都留出和背景的对比，最深/最浅的书不会糊进背景。
  */
-function buildPalette(accentRgb, bodyRgb) {
+const RAMP_STEPS = 8;
+
+function buildPalette(accentRgb, bgRgb) {
     const [hue, sat] = rgbToHsl(accentRgb);
-    const bodyLight = rgbToHsl(bodyRgb)[2];
-    const dark = bodyLight > 0.5; // 正文是亮色 -> 深色主题
-    const slots = [
-        { hue: -18, sat: 0.86, light: 0.34 },
-        { hue: -12, sat: 0.72, light: 0.46 },
-        { hue: -6, sat: 0.94, light: 0.54 },
-        { hue: 0, sat: 0.8, light: 0.62 },
-        { hue: 6, sat: 0.68, light: 0.7 },
-        { hue: 12, sat: 0.9, light: 0.42 },
-        { hue: 18, sat: 0.6, light: 0.76 },
-        { hue: -24, sat: 0.66, light: 0.58 },
-    ];
-    // 主题强调色往往偏灰，直接拿来会糊成一片；浅色主题提得更多，保证每本书分得开。
-    // 但如果主题本身就是黑白灰，就保持低饱和，只用明度区分，不硬塞颜色进去。
-    const nearGray = sat < 0.14;
-    const baseSat = nearGray ? 0.07 : sat * (dark ? 1.18 : 1.55);
-    return slots.map((slot) => {
-        const light = dark
-            ? clamp(slot.light * 0.78, 0.3, 0.6)
-            : clamp(0.46 + slot.light * 0.42, 0.48, 0.84);
-        const hsl = [hue + slot.hue, clamp(baseSat * (nearGray ? 1 : slot.sat), 0.03, 0.92), light];
-        const base = hslToHex(hsl);
-        const deep = hslToHex([hsl[0], hsl[1], clamp(light - 0.12, 0.12, 0.92)]);
-        // 书脊文字：浅色书脊压深、深色书脊提亮，都由同一色相推导
-        const ink = light > 0.56
-            ? hslToHex([hsl[0], clamp(hsl[1] * 0.9, 0.1, 0.85), clamp(light - 0.42, 0.06, 0.3)])
-            : hslToHex([hsl[0], clamp(hsl[1] * 0.5, 0.05, 0.4), 0.94]);
+    const bgLight = rgbToHsl(bgRgb)[2];
+    const dark = bgLight < 0.5;
+    const neutral = sat < 0.15;
+    const usedSat = neutral ? 0 : Math.min(sat, 0.3);
+    // 两端都往中间收一点：最浅的书不会糊进浅色面板，最深的书也不会糊进深色面板
+    const top = dark ? 0.85 : 0.85;
+    const bottom = dark ? 0.29 : 0.33;
+
+    return Array.from({ length: RAMP_STEPS }, (_, index) => {
+        const t = index / (RAMP_STEPS - 1);
+        const light = top + (bottom - top) * t;
+        const base = hslToHex([hue, usedSat, light]);
+        // 书脊底部的收边：比主色再深一点，同一色相
+        const deep = hslToHex([hue, usedSat, clamp(light - 0.09, 0.06, 0.94)]);
+        // 书脊文字：浅脊压深字、深脊提亮字，保证每档都读得清
+        const ink = light > 0.6
+            ? hslToHex([hue, Math.min(usedSat, 0.18), 0.14])
+            : hslToHex([hue, Math.min(usedSat, 0.1), 0.96]);
         return { base, deep, ink };
     });
 }
@@ -127,11 +129,11 @@ function buildPalette(accentRgb, bodyRgb) {
 let paletteCache = { key: '', list: null };
 
 function themePalette() {
-    const accent = themeColor(THEME_TOKENS.accent, [150, 175, 195]);
-    const body = themeColor(THEME_TOKENS.body, [235, 235, 235]);
-    const key = `${accent.join(',')}|${body.join(',')}`;
+    const accent = themeColor(THEME_TOKENS.accent, [190, 190, 190]);
+    const bg = themeColor(THEME_TOKENS.tint, null) || themeColor(THEME_TOKENS.body, [235, 235, 235]);
+    const key = `${accent.join(',')}|${bg.join(',')}`;
     if (paletteCache.key !== key || !paletteCache.list) {
-        paletteCache = { key, list: buildPalette(accent, body) };
+        paletteCache = { key, list: buildPalette(accent, bg) };
     }
     return paletteCache.list;
 }
@@ -160,6 +162,7 @@ const state = {
     selectedLoading: false,
     mode: 'shelf',
     page: 0,
+    lastSlice: null,
     query: '',
     colors: {},
     spines: {},
@@ -549,10 +552,7 @@ function ensureColors() {
     let changed = false;
     for (const book of state.books) {
         if (!state.colors[book.name]) {
-            state.colors[book.name] = {
-                i: Math.floor(Math.random() * themePalette().length),
-                locked: false,
-            };
+            state.colors[book.name] = { locked: false };
             changed = true;
         }
     }
@@ -561,25 +561,32 @@ function ensureColors() {
     }
 }
 
-function paletteOf(name) {
-    const entry = state.colors[name];
-    if (!entry) {
-        state.colors[name] = { i: Math.floor(Math.random() * themePalette().length), locked: false };
-        writeJson(KEYS.colors, state.colors);
-    }
+/**
+ * 一本书的档位：按它在当前这一层的排位，把 8 档明度从浅到深铺满整排，
+ * 于是同一层里的书一定深浅不同，且从左到右自然过渡。
+ */
+function rampIndexFor(name, slice) {
+    const steps = themePalette().length;
+    const list = slice || state.lastSlice || currentList();
+    const pos = list.findIndex((book) => book.name === name);
+    if (pos < 0) return hashString(name) % steps;
+    if (list.length <= 1) return 0;
+    return Math.round((pos / (list.length - 1)) * (steps - 1));
+}
+
+function paletteOf(name, slice) {
     const list = themePalette();
-    const index = Number(state.colors[name]?.i ?? 0);
-    return list[((index % list.length) + list.length) % list.length];
+    return list[rampIndexFor(name, slice)] || list[0];
 }
 
-function spineColor(name) {
+function spineColor(name, slice) {
     if (state.spines[name]) return state.spines[name];
-    return paletteOf(name).base;
+    return paletteOf(name, slice).base;
 }
 
-function spineDeep(name) {
+function spineDeep(name, slice) {
     if (state.spines[name]) return shade(state.spines[name], -12);
-    return paletteOf(name).deep;
+    return paletteOf(name, slice).deep;
 }
 
 function pruneGroups() {
@@ -817,6 +824,7 @@ function renderShelf() {
     const pages = Math.max(1, Math.ceil(list.length / per));
     state.page = clamp(state.page, 0, pages - 1);
     const slice = list.slice(state.page * per, state.page * per + per);
+    state.lastSlice = slice;
 
     if (refs.shelfLabel) {
         if (state.query.trim()) {
@@ -841,34 +849,34 @@ function renderShelf() {
     } else if (!list.length) {
         content = '<div class="wbv-empty">这一层没有书。换个关键词，或点「全部」分组看看。</div>';
     } else if (state.mode === 'grid') {
-        content = `<div class="wbv-grid">${slice.map(gridBookHtml).join('')}</div>`;
+        content = `<div class="wbv-grid">${slice.map((book) => gridBookHtml(book, slice)).join('')}</div>`;
     } else {
         content = `<div class="wbv-shelf-board">
-            <div class="wbv-shelf-row">${slice.map(spineBookHtml).join('')}</div>
+            <div class="wbv-shelf-row">${slice.map((book) => spineBookHtml(book, slice)).join('')}</div>
             <div class="wbv-shelf-plank"></div>
         </div>`;
     }
 
-    refs.shelfZone.innerHTML = content + detailHtml();
+    refs.shelfZone.innerHTML = content + detailHtml(slice);
 }
 
-function spineBookHtml(book) {
+function spineBookHtml(book, slice) {
     const seed = hashString(book.name);
     const height = 108 + (seed % 42);
     const width = 25 + ((seed >> 3) % 10);
-    const palette = paletteOf(book.name);
+    const palette = paletteOf(book.name, slice);
     const active = state.selected === book.name ? 'is-active' : '';
     const dot = book.enabled ? 'on' : 'off';
     return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
-        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name)};--wbv-c2:${spineDeep(book.name)};--wbv-spine-ink:${palette.ink}"
+        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}">
         <span class="wbv-spine-dot ${dot}"></span>
         <span class="wbv-spine-title">${esc(book.name)}</span>
     </button>`;
 }
 
-function gridBookHtml(book) {
-    const palette = paletteOf(book.name);
+function gridBookHtml(book, slice) {
+    const palette = paletteOf(book.name, slice);
     const cover = coverOf(book.name);
     const active = state.selected === book.name ? 'is-active' : '';
     const dot = book.enabled ? 'on' : 'off';
@@ -882,11 +890,11 @@ function gridBookHtml(book) {
     </button>`;
 }
 
-function detailHtml() {
+function detailHtml(slice) {
     const name = state.selected;
     if (!name) return '';
 
-    const palette = paletteOf(name);
+    const palette = paletteOf(name, slice);
     const cover = coverOf(name);
     const enabled = isEnabled(name);
     const count = countEntries(state.selectedData);
@@ -911,7 +919,7 @@ function detailHtml() {
                 <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
                 <label class="wbv-colorbtn ${locked ? 'locked' : ''}">
                     侧封颜色
-                    <input type="color" data-role="spine-color" value="${spineColor(name)}" ${locked ? 'disabled' : ''}>
+                    <input type="color" data-role="spine-color" value="${spineColor(name, slice)}" ${locked ? 'disabled' : ''}>
                 </label>
                 ${locked ? '<button class="wbv-btn" type="button" data-act="unlock">解锁</button>' : ''}
                 ${cover ? '<button class="wbv-btn" type="button" data-act="remove-cover">移除封面</button>' : ''}
