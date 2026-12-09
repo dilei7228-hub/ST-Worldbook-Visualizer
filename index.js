@@ -4,7 +4,7 @@
  *
  * 安装：把本文件夹放到
  *   SillyTavern/public/scripts/extensions/third-party/worldbook-visual/
- * 然后在扩展面板启用「世界书书架」。
+ * 然后在扩展面板启用「泪滴的世界书架」。
  */
 
 /* ------------------------------------------------------------------ */
@@ -590,11 +590,6 @@ function shellHtml() {
         <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
     </div>
 
-    <div class="wbv-sort-tools">
-        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
-        <span id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</span>
-    </div>
-
     <div class="wbv-toolbar">
         <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
         <button class="wbv-chip" type="button" data-act="import">导入</button>
@@ -603,9 +598,10 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="view-groups">查看分组</button>
         <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
         <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
+        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
     </div>
+    <div id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</div>
 
-    <div data-role="shelf-dialog"></div>
     <div class="wbv-group-strip" data-role="group-strip"></div>
 
     <div class="wbv-shelf-head">
@@ -628,7 +624,6 @@ function shellHtml() {
         </div>
         <button class="wbv-reader-refresh" type="button" data-act="reader-refresh" title="刷新目录">↻</button>
     </div>
-    <div data-role="reader-dialog"></div>
     <div class="wbv-openbook">
         <div class="wbv-toc-head">
             <span class="wbv-toc-title">目录</span>
@@ -663,8 +658,6 @@ function cacheRefs() {
     refs.shelfZone = get('shelf-zone');
     refs.sortButton = root.querySelector('[data-act="sort"]');
     refs.sortHint = root.querySelector('#wbv-sort-hint');
-    refs.shelfDialog = get('shelf-dialog');
-    refs.readerDialog = get('reader-dialog');
     refs.importFile = get('import-file');
     refs.groupStrip = get('group-strip');
     refs.modeBtn = get('mode-btn');
@@ -1676,7 +1669,7 @@ function collectEntryPatch(card) {
 /* ------------------------------------------------------------------ */
 
 async function onRootClick(event) {
-    if (dismissPanelDialog && !event.target.closest('.wbv-modal')) {
+    if (dismissPanelDialog) {
         event.preventDefault();
         event.stopPropagation();
         return;
@@ -2488,7 +2481,7 @@ async function openCropper(dataUrl) {
 /* 弹窗与提示                                                          */
 /* ------------------------------------------------------------------ */
 
-// 只有提示条和拖动预览需要全屏层；编辑表单留在当前书架或阅读区。
+// 将弹窗、提示条和拖动预览挂到抽屉外，避免被抽屉裁切。
 let portal = null;
 
 function ensurePortal() {
@@ -2509,32 +2502,37 @@ let dismissPanelDialog = null;
 function openModal(innerHtml, extraClass = '') {
     dismissPanelDialog?.();
     const trigger = document.activeElement;
-    const host = state.reader.open ? refs.readerDialog : refs.shelfDialog;
-    const body = document.createElement('section');
+    const body = document.createElement('dialog');
     body.className = `wbv-modal ${extraClass}`.trim();
     body.innerHTML = innerHtml;
-    body.setAttribute('role', 'dialog');
     const heading = body.querySelector('h3');
-    if (heading) body.setAttribute('aria-label', heading.textContent);
-    host.appendChild(body);
-    const suspended = [...host.parentElement.children].filter((node) => node !== host && !node.inert);
-    suspended.forEach((node) => { node.inert = true; });
+    if (heading) {
+        heading.id ||= 'wbv-modal-title';
+        body.setAttribute('aria-labelledby', heading.id);
+    }
     let onCancel;
     const dismiss = () => onCancel ? onCancel() : close();
     const close = () => {
+        if (dismissPanelDialog !== dismiss) return;
+        dismissPanelDialog = null;
+        body.close();
         body.remove();
-        suspended.forEach((node) => { node.inert = false; });
-        if (dismissPanelDialog === dismiss) dismissPanelDialog = null;
         if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     };
-    dismissPanelDialog = dismiss;
     body.addEventListener('keydown', (event) => {
-        if (event.key !== 'Escape') return;
+        // Esc 由原生 dialog 处理，避免酒馆同时响应并关闭抽屉。
+        if (event.key === 'Escape') event.stopPropagation();
+    });
+    body.addEventListener('cancel', (event) => {
         event.preventDefault();
-        event.stopPropagation();
         dismiss();
     });
-    body.scrollIntoView?.({ block: 'nearest' });
+    body.addEventListener('close', () => {
+        if (dismissPanelDialog === dismiss) dismiss();
+    });
+    ensurePortal().appendChild(body);
+    body.showModal();
+    dismissPanelDialog = dismiss;
     return { body, close, onDismiss: (callback) => { onCancel = callback; } };
 }
 
@@ -2542,7 +2540,7 @@ async function editBookColor(name, trigger) {
     const initialColor = state.mode === 'grid' ? coverColor(name) : spineColor(name);
     const { onDismiss, body, close } = openModal(`
         <form class="wbv-color-form">
-            <h3 id="wbv-book-color-title">书本配色</h3>
+            <h3>书本配色</h3>
             <div data-role="color-picker">
                 <p>为「${esc(name)}」选择一种颜色，再选择要变色的部位。</p>
                 <label class="wbv-color-option">颜色 <input type="color" data-role="book-color" value="${esc(initialColor)}"></label>
@@ -2558,8 +2556,6 @@ async function editBookColor(name, trigger) {
             </div>
         </form>
     `);
-    body.setAttribute('role', 'dialog');
-    body.setAttribute('aria-labelledby', 'wbv-book-color-title');
     const form = body.querySelector('form');
     const picker = form.querySelector('[data-role="color-picker"]');
     const scope = form.querySelector('[data-role="color-scope"]');

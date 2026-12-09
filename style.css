@@ -1446,7 +1446,7 @@
     color: #f6c1c1;
 }
 
-/* ---------- 提示和拖动预览层 ---------- */
+/* ---------- 弹窗、提示和拖动预览层 ---------- */
 
 #wbv-portal {
     position: fixed;
@@ -1464,17 +1464,24 @@
     pointer-events: auto;
 }
 
-/* ---------- 书架内部编辑 ---------- */
+/* ---------- 屏幕居中弹窗 ---------- */
 
-.wbv-modal {
+#wbv-portal > .wbv-modal {
+    position: fixed;
+    inset: 0;
     box-sizing: border-box;
-    margin: 8px auto 12px;
-    width: min(100%, 420px);
+    margin: auto;
+    width: min(calc(100% - 24px), 420px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    overscroll-behavior: contain;
     padding: 16px;
     border-radius: 20px;
     color: var(--wbv-ink);
     font-size: 13px;
-    background: linear-gradient(160deg, var(--wbv-s5), var(--wbv-s4));
+    line-height: 1.45;
+    background: linear-gradient(160deg, var(--wbv-s6), var(--wbv-tint));
     border: 1px solid var(--wbv-h2);
     box-shadow:
         inset 0 1px 0 var(--wbv-h1),
@@ -1483,6 +1490,38 @@
     font-family: inherit;
     backdrop-filter: blur(18px) saturate(1.1);
     -webkit-backdrop-filter: blur(18px) saturate(1.1);
+}
+
+#wbv-portal > .wbv-modal::backdrop {
+    background: rgba(0, 0, 0, 0.48);
+}
+
+.wbv-modal *,
+.wbv-modal *::before,
+.wbv-modal *::after {
+    box-sizing: border-box;
+}
+
+.wbv-modal button,
+.wbv-modal input {
+    font-family: inherit;
+    color: inherit;
+}
+
+.wbv-modal button {
+    cursor: pointer;
+}
+
+.wbv-modal button:focus-visible,
+.wbv-modal input:focus-visible {
+    outline: 2px solid var(--wbv-a3);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #wbv-portal > .wbv-modal {
+        animation: none;
+    }
 }
 
 @keyframes wbv-pop {
@@ -1861,19 +1900,12 @@
 
 /* ---------- 排序手势与跨层投放 ---------- */
 
-#wbv-root .wbv-sort-tools {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 8px;
-    margin: 0 0 8px;
-}
-
-#wbv-root .wbv-sort-tools button {
+#wbv-root [data-act='sort'] {
     border-radius: 999px;
 }
 
 #wbv-sort-hint {
+    margin: 0 0 8px;
     color: var(--wbv-ink-2);
     font-size: 11.5px;
 }
@@ -1933,7 +1965,7 @@
     pointer-events: none;
 }
 
-#wbv-root [data-role="prompt-error"] {
+.wbv-modal [data-role="prompt-error"] {
     color: var(--warning, #e67f7f);
     margin: 5px 0 0;
 }
