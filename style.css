@@ -934,6 +934,7 @@
     background-position: center;
     box-shadow: 0 5px 8px -6px var(--wbv-sh2);
     flex: 0 0 auto;
+    overflow: hidden;
 }
 
 #wbv-root .wbv-reader-name {
@@ -972,7 +973,6 @@
     padding: 12px 11px 13px;
     border-radius: 18px 18px 20px 20px;
     background:
-        linear-gradient(90deg, transparent 48.6%, var(--wbv-sh1) 50%, transparent 51.4%),
         radial-gradient(120% 110% at 50% 0%, var(--wbv-h1), transparent 60%),
         linear-gradient(180deg, var(--wbv-s4), var(--wbv-s2));
     border: 1px solid var(--wbv-h2);

@@ -1868,7 +1868,7 @@ function mountBackToShelfButton() {
     backToShelfBtn = document.createElement('button');
     backToShelfBtn.type = 'button';
     backToShelfBtn.className = 'wbv-back-shelf';
-    backToShelfBtn.textContent = '📚 书架模式';
+    backToShelfBtn.textContent = '书架模式';
     backToShelfBtn.title = '回到书架模式';
     backToShelfBtn.addEventListener('click', (event) => {
         event.preventDefault();
