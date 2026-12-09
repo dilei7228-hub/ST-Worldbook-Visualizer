@@ -625,9 +625,10 @@
 
 #wbv-root .wbv-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px 10px;
-    padding: 12px 6px 10px;
+    grid-template-columns: repeat(3, minmax(0, 160px));
+    justify-content: center;
+    gap: 18px;
+    padding: 14px 10px 12px;
     border-radius: 16px;
     background:
         radial-gradient(100% 120% at 50% 0%, var(--wbv-s2), transparent 66%),
@@ -643,11 +644,11 @@
     min-width: 0;
     padding: 3px 1px 5px;
     border-radius: 13px;
-    transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.3, 1);
 }
 
-#wbv-root .wbv-bookcard:hover {
-    transform: translateY(-4px);
+#wbv-root .wbv-bookcard:focus-visible {
+    outline: 2px solid var(--wbv-a4);
+    outline-offset: 2px;
 }
 
 #wbv-root .wbv-face {
@@ -664,14 +665,11 @@
         0 16px 24px -16px var(--wbv-sh2),
         0 2px 3px var(--wbv-sh1);
     overflow: hidden;
-    transform: perspective(600px) rotateY(-7deg) rotateX(1.5deg);
     transform-origin: left center;
-    transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.3, 1), box-shadow 0.25s ease;
 }
 
-#wbv-root .wbv-bookcard:hover .wbv-face,
-#wbv-root .wbv-bookcard.is-active .wbv-face {
-    transform: perspective(600px) rotateY(-2deg) rotateX(0.5deg) translateY(-2px);
+#wbv-root .wbv-bookcard.is-open .wbv-face {
+    transform: perspective(1400px) rotateY(-7deg) rotateX(1.5deg);
     box-shadow:
         0 22px 30px -18px var(--wbv-sh2),
         0 3px 4px var(--wbv-sh1);
@@ -870,39 +868,6 @@
     box-shadow:
         inset 0 1px 0 var(--wbv-h1),
         0 8px 16px -14px var(--wbv-a2);
-}
-
-#wbv-root .wbv-colorbtn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 8px 0 11px;
-    border-radius: 9px;
-    font-size: 11.5px;
-    color: var(--wbv-ink-2);
-    background: var(--wbv-s3);
-    border: 1px solid var(--wbv-h2);
-    cursor: pointer;
-}
-
-#wbv-root .wbv-colorbtn.locked {
-    opacity: 0.62;
-    cursor: default;
-}
-
-#wbv-root .wbv-colorbtn input[type='color'] {
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: 1px solid var(--wbv-h2);
-    border-radius: 6px;
-    background: transparent;
-    cursor: pointer;
-}
-
-#wbv-root .wbv-colorbtn.locked input[type='color'] {
-    pointer-events: none;
 }
 
 #wbv-root .wbv-empty {
@@ -1623,6 +1588,50 @@
     border-color: var(--wbv-ink);
 }
 
+.wbv-color-form [hidden] {
+    display: none;
+}
+
+.wbv-color-form .wbv-color-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    margin-bottom: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 10px;
+    background: var(--wbv-s3);
+    cursor: pointer;
+}
+
+.wbv-color-form input[type='color'] {
+    width: 44px;
+    height: 34px;
+    cursor: pointer;
+}
+
+.wbv-color-form input[type='checkbox'] {
+    appearance: auto;
+    -webkit-appearance: auto;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+}
+
+.wbv-color-form .wbv-modal-actions {
+    margin-top: 12px;
+}
+
+.wbv-color-form .wbv-modal-actions button {
+    height: 40px;
+}
+
+.wbv-color-form .wbv-modal-actions button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
 /* ---------- 裁切器 ---------- */
 
 .wbv-crop-stage {
@@ -1847,8 +1856,8 @@
     }
 
     #wbv-root .wbv-grid {
-        gap: 11px 8px;
-        padding: 10px 4px 8px;
+        gap: 16px;
+        padding: 12px 8px 10px;
     }
 
     #wbv-root .wbv-spine-title {
@@ -1872,6 +1881,13 @@
 
     #wbv-root .wbv-toc-badge {
         display: none;
+    }
+}
+
+@media (orientation: landscape) and (min-width: 768px) and (pointer: coarse) {
+    #wbv-root .wbv-grid {
+        gap: 24px;
+        padding-inline: 16px;
     }
 }
 

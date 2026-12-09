@@ -217,6 +217,7 @@ const state = {
     selected: null,
     selectedData: null,
     selectedLoading: false,
+    gridOpenedBook: null,
     mode: 'shelf',
     page: 0,
     lastSlice: null,
@@ -439,6 +440,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     scope?.classList.add('wbv-active');
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
+    state.gridOpenedBook = null;
     state.colors = readJson(KEYS.colors, {});
     state.spines = readJson(KEYS.spines, {});
     state.covers = readJson(KEYS.covers, {});
@@ -649,13 +651,35 @@ function paletteOf(name, slice) {
 }
 
 function spineColor(name, slice) {
-    if (state.spines[name]) return state.spines[name];
+    if (Object.hasOwn(state.spines, name)) return state.spines[name];
     return paletteOf(name, slice).base;
 }
 
 function spineDeep(name, slice) {
-    if (state.spines[name]) return shade(state.spines[name], -12);
+    if (Object.hasOwn(state.spines, name)) return shade(state.spines[name], -12);
     return paletteOf(name, slice).deep;
+}
+
+function customCoverColor(name) {
+    const color = Object.hasOwn(state.colors, name) ? state.colors[name]?.coverColor : null;
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : null;
+}
+
+function coverColor(name, slice) {
+    return customCoverColor(name) || paletteOf(name, slice).base;
+}
+
+function coverImage(name) {
+    const cover = coverOf(name);
+    if (!cover) return '';
+    const color = customCoverColor(name);
+    const tint = color ? `linear-gradient(${color}66, ${color}66), ` : '';
+    return `${tint}url('${cover}')`;
+}
+
+function coverStyle(name, slice) {
+    const image = coverImage(name);
+    return `--wbv-c:${coverColor(name, slice)};${image ? `--wbv-cover:${image};` : ''}`;
 }
 
 function pruneGroups() {
@@ -781,6 +805,8 @@ async function refreshBooks({ loadSelected = false } = {}) {
         state.selected = books[clamp(previousIndex, 0, books.length - 1)]?.name || books[0]?.name || null;
     }
 
+    if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
+
     if (state.activeGroup && !state.groups[state.activeGroup]) {
         state.activeGroup = null;
     }
@@ -820,6 +846,7 @@ async function selectBook(name, { keepReader = false } = {}) {
     if (!name) return;
     const changed = state.selected !== name;
     state.selected = name;
+    if (state.mode === 'grid') state.gridOpenedBook = name;
     state.page = pageOfBook(name);
     if (state.reader.open && !keepReader) {
         state.reader.open = false;
@@ -945,12 +972,12 @@ function spineBookHtml(book, slice) {
 }
 
 function gridBookHtml(book, slice) {
-    const palette = paletteOf(book.name, slice);
     const cover = coverOf(book.name);
     const active = state.selected === book.name ? 'is-active' : '';
+    const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
     const dot = book.enabled ? 'on' : 'off';
-    const style = `--wbv-c:${palette.base};${cover ? `--wbv-cover:url('${cover}');` : ''}`;
-    return `<button class="wbv-bookcard ${active}" type="button" data-book="${esc(book.name)}" style="${style}" title="${esc(book.name)}">
+    const style = coverStyle(book.name, slice);
+    return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" style="${style}" title="${esc(book.name)}">
         <span class="wbv-face">
             <span class="wbv-face-dot ${dot}"></span>
             ${BOOK_SVG}
@@ -963,14 +990,12 @@ function detailHtml(slice) {
     const name = state.selected;
     if (!name) return '';
 
-    const palette = paletteOf(name, slice);
     const cover = coverOf(name);
     const enabled = isEnabled(name);
     const count = countEntries(state.selectedData);
     const tags = groupsOfBook(name);
-    // 有没有手动指定过侧封颜色（包括从封面自动取的那一档）
-    const custom = Boolean(state.spines[name]);
-    const style = `--wbv-c:${palette.base};${cover ? `--wbv-cover:url('${cover}');` : ''}`;
+    const custom = Object.hasOwn(state.spines, name) || Boolean(customCoverColor(name));
+    const style = coverStyle(name, slice);
 
     return `<div class="wbv-detail">
         <span class="wbv-mini" style="${style}">${BOOK_SVG}</span>
@@ -987,12 +1012,9 @@ function detailHtml(slice) {
             ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}<button type="button" data-act="untag" data-group="${esc(group)}" title="从分组移除">×</button></span>`).join('')}</div>` : ''}
             <div class="wbv-detail-actions">
                 <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
-                <label class="wbv-colorbtn" title="手动指定这本书的侧封颜色">
-                    侧封颜色
-                    <input type="color" data-role="spine-color" value="${spineColor(name, slice)}">
-                </label>
+                <button class="wbv-btn" type="button" data-act="book-color" aria-haspopup="dialog">书本配色</button>
                 <button class="wbv-btn ${custom ? '' : 'is-on'}" type="button" data-act="follow-theme"
-                    ${custom ? '' : 'disabled'} title="清除手动颜色，回到跟随主题的深浅渐变">跟随主题</button>
+                    ${custom ? '' : 'disabled'} title="清除书脊和封面的自定义颜色，不移除封面图片">跟随主题</button>
                 ${cover ? '<button class="wbv-btn" type="button" data-act="remove-cover">移除封面</button>' : ''}
                 <button class="wbv-btn primary" type="button" data-act="read">进入阅读</button>
             </div>
@@ -1025,16 +1047,16 @@ function renderReader() {
 function renderReaderHead() {
     const name = state.reader.name || state.selected;
     if (!name) return;
-    const palette = paletteOf(name);
     const cover = coverOf(name);
     const enabled = isEnabled(name);
     const data = state.reader.data;
     const count = countEntries(data);
 
     if (refs.readerMini) {
-        refs.readerMini.style.setProperty('--wbv-c', palette.base);
-        if (cover) {
-            refs.readerMini.style.setProperty('--wbv-cover', `url('${cover}')`);
+        const image = coverImage(name);
+        refs.readerMini.style.setProperty('--wbv-c', coverColor(name));
+        if (image) {
+            refs.readerMini.style.setProperty('--wbv-cover', image);
         } else {
             refs.readerMini.style.removeProperty('--wbv-cover');
         }
@@ -1439,18 +1461,7 @@ function onRootInput(event) {
 function onRootChange(event) {
     markEditorDirty(event.target);
     const role = event.target.dataset.role;
-    if (role === 'spine-color') {
-        const name = state.selected;
-        if (!name) return;
-        state.spines[name] = event.target.value;
-        if (!state.colors[name]) state.colors[name] = { locked: true };
-        state.colors[name].locked = true;
-        writeJson(KEYS.spines, state.spines);
-        writeJson(KEYS.colors, state.colors);
-        renderShelf();
-        if (state.reader.open) renderReaderHead();
-        toast('侧封颜色已保存');
-    } else if (role === 'cover-file') {
+    if (role === 'cover-file') {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (file) handleCoverFile(file);
@@ -1497,6 +1508,7 @@ async function handleAction(action, el) {
             return;
         case 'mode':
             state.mode = state.mode === 'grid' ? 'shelf' : 'grid';
+            state.gridOpenedBook = null;
             writeSetting('mode', state.mode);
             state.page = 0;
             renderToolbar();
@@ -1651,6 +1663,12 @@ async function handleAction(action, el) {
             }
             return;
         }
+        case 'book-color': {
+            const name = state.selected;
+            if (!name) return;
+            await editBookColor(name, el);
+            return;
+        }
         case 'cover':
             if (!state.selected) return;
             refs.coverFile?.click();
@@ -1668,9 +1686,11 @@ async function handleAction(action, el) {
         case 'follow-theme':
         case 'unlock': {
             if (!state.selected) return;
-            // 之前只把 locked 置回 false，手动颜色还留在 state.spines 里，所以永远回不去
             delete state.spines[state.selected];
-            if (state.colors[state.selected]) state.colors[state.selected].locked = false;
+            if (Object.hasOwn(state.colors, state.selected)) {
+                state.colors[state.selected].locked = false;
+                delete state.colors[state.selected].coverColor;
+            }
             writeJson(KEYS.spines, state.spines);
             writeJson(KEYS.colors, state.colors);
             renderShelf();
@@ -2232,6 +2252,99 @@ function openModal(innerHtml, extraClass = '') {
     });
 
     return { backdrop, modal, body: modal, close };
+}
+
+async function editBookColor(name, trigger) {
+    const initialColor = state.mode === 'grid' ? coverColor(name) : spineColor(name);
+    const { backdrop, body, close } = openModal(`
+        <form class="wbv-color-form">
+            <h3 id="wbv-book-color-title">书本配色</h3>
+            <div data-role="color-picker">
+                <p>为「${esc(name)}」选择一种颜色，再选择要变色的部位。</p>
+                <label class="wbv-color-option">颜色 <input type="color" data-role="book-color" value="${esc(initialColor)}"></label>
+            </div>
+            <div data-role="color-scope" hidden>
+                <p>请选择要变色的部位。未勾选的部位保持原色。</p>
+                <label class="wbv-color-option"><input type="checkbox" name="spine">书脊（侧面）</label>
+                <label class="wbv-color-option"><input type="checkbox" name="cover">正面封面</label>
+            </div>
+            <div class="wbv-modal-actions">
+                <button type="button" data-role="color-cancel">取消</button>
+                <button type="submit" class="primary" data-role="color-confirm">确认颜色</button>
+            </div>
+        </form>
+    `);
+    body.setAttribute('role', 'dialog');
+    body.setAttribute('aria-modal', 'true');
+    body.setAttribute('aria-labelledby', 'wbv-book-color-title');
+    const form = body.querySelector('form');
+    const picker = form.querySelector('[data-role="color-picker"]');
+    const scope = form.querySelector('[data-role="color-scope"]');
+    const input = form.querySelector('[data-role="book-color"]');
+    const ok = form.querySelector('[data-role="color-confirm"]');
+    const cancel = form.querySelector('[data-role="color-cancel"]');
+    const { spine, cover } = form.elements;
+
+    const result = await new Promise((resolve) => {
+        const finish = (value) => {
+            close();
+            resolve(value);
+        };
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            if (scope.hidden) {
+                picker.hidden = true;
+                scope.hidden = false;
+                ok.textContent = '应用颜色';
+                ok.disabled = true;
+                spine.focus();
+            } else if (spine.checked || cover.checked) {
+                finish({ color: input.value, spine: spine.checked, cover: cover.checked });
+            }
+        });
+        scope.addEventListener('change', () => {
+            ok.disabled = !spine.checked && !cover.checked;
+        });
+        cancel.addEventListener('click', () => finish(null));
+        backdrop.addEventListener('click', (event) => {
+            if (event.target === backdrop) finish(null);
+        });
+        body.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                finish(null);
+            } else if (event.key === 'Tab') {
+                const fields = (scope.hidden ? [input, cancel, ok] : [spine, cover, cancel, ok])
+                    .filter((field) => !field.disabled);
+                const first = fields[0];
+                const last = fields.at(-1);
+                if (event.shiftKey ? event.target === first : event.target === last) {
+                    event.preventDefault();
+                    (event.shiftKey ? last : first).focus();
+                }
+            }
+        });
+        input.focus();
+    });
+    if (result && root && state.books.some((book) => book.name === name)) {
+        let saved = true;
+        if (result.spine) {
+            const spines = { ...state.spines, [name]: result.color };
+            if (writeJson(KEYS.spines, spines)) state.spines = spines;
+            else saved = false;
+        }
+        if (result.cover) {
+            const colors = { ...state.colors, [name]: { ...state.colors[name], coverColor: result.color } };
+            if (writeJson(KEYS.colors, colors)) state.colors = colors;
+            else saved = false;
+        }
+        renderShelf();
+        if (state.reader.open) renderReaderHead();
+        toast(saved ? '书本配色已保存' : '部分配色未能保存，请检查浏览器存储');
+    }
+    if (trigger.isConnected) trigger.focus();
+    else if (state.selected === name) root?.querySelector('[data-act="book-color"]')?.focus();
 }
 
 function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定' }) {
