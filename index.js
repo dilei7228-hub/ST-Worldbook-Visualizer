@@ -203,6 +203,19 @@ const BOOK_SVG = `<svg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http:
 <rect x="0.5" y="0.5" width="149" height="209" rx="4" fill="none" stroke="#000000" stroke-opacity="0.35"/>
 </svg>`;
 
+const STITCH_SVG = `<svg class="wbv-book-decoration" viewBox="0 0 160 200" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M12 0v200 M0 24h12 M0 75h12 M0 125h12 M0 176h12" fill="none" stroke="#efddba" stroke-width="2.5"/>
+    <path d="M12 24h.1 M12 75h.1 M12 125h.1 M12 176h.1" fill="none" stroke="#8c7159" stroke-width="5" stroke-linecap="round"/>
+</svg>`;
+
+const BOOK_MODELS = [
+    { id: 'classic', name: '经典默认', width: 5, height: 7, description: '原来的玻璃书架书模，保留经典书脊和柔和阴影。', decoration: BOOK_SVG },
+    { id: 'paperback', name: '窄版平装', width: 9, height: 16, description: '竖长的封面、细书脊和薄纸边。' },
+    { id: 'hardcover', name: '立体精装', width: 3, height: 4, description: '硬封面略微凸起，右侧露出有厚度的书页。' },
+    { id: 'cloth', name: '布面藏书', width: 2, height: 3, description: '织纹书脊搭配细金边，像收藏版书籍。' },
+    { id: 'stitched', name: '露线古籍', width: 4, height: 5, description: '纸质书衣，左侧露出四孔装订线。', decoration: STITCH_SVG },
+];
+
 const KEYS = {
     colors: 'wbv1:colors',
     spines: 'wbv1:spines',
@@ -220,6 +233,7 @@ const state = {
     selectedLoading: false,
     gridOpenedBook: null,
     mode: 'shelf',
+    bookModel: 'classic',
     bookOrder: [],
     sorting: false,
     orderDirty: false,
@@ -319,7 +333,7 @@ function readSetting(key, fallback) {
 function writeSetting(key, value) {
     const data = readJson(KEYS.settings, {});
     data[key] = value;
-    writeJson(KEYS.settings, data);
+    return writeJson(KEYS.settings, data);
 }
 
 function parseHex(hex) {
@@ -449,6 +463,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     scope?.classList.add('wbv-active');
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
+    state.bookModel = bookModelOf(readSetting('bookModel', 'classic')).id;
     const savedOrder = readJson(KEYS.bookOrder, []);
     state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
     state.pendingRename = null;
@@ -599,6 +614,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
         <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
         <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
+        <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">选择书模</button>
     </div>
     <div id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</div>
 
@@ -619,7 +635,7 @@ function shellHtml() {
     <div class="wbv-reader-head">
         <button class="wbv-reader-back" type="button" data-act="back">‹ 书架</button>
         <div class="wbv-reader-book">
-            <span class="wbv-reader-mini" data-role="reader-mini">${BOOK_SVG}</span>
+            <span class="wbv-reader-mini" data-role="reader-mini" aria-hidden="true"></span>
             <div class="wbv-reader-name" data-role="reader-name"><span data-role="reader-title">目录</span><small data-role="reader-meta"></small></div>
         </div>
         <button class="wbv-reader-refresh" type="button" data-act="reader-refresh" title="刷新目录">↻</button>
@@ -764,9 +780,19 @@ function coverImage(name) {
     return `${tint}url('${cover}')`;
 }
 
-function coverStyle(name, slice) {
-    const image = coverImage(name);
-    return `--wbv-c:${coverColor(name, slice)};${image ? `--wbv-cover:${image};` : ''}`;
+function bookModelOf(id) {
+    return BOOK_MODELS.find((model) => model.id === id) || BOOK_MODELS[0];
+}
+
+function bookFaceHtml(model, { className = '', color, image, children = '' } = {}) {
+    const style = `--wbv-book-ratio:${model.width} / ${model.height};--wbv-book-shape:${model.width / model.height};${color ? `--wbv-c:${color};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
+    return `<span class="wbv-book-front ${className}" data-book-model="${model.id}" style="${esc(style)}" aria-hidden="true">
+        <span class="wbv-book-cover">${model.decoration || ''}</span>${children}
+    </span>`;
+}
+
+function bookCoverOptions(name, slice) {
+    return { color: coverColor(name, slice), image: coverImage(name) };
 }
 
 function pruneGroups() {
@@ -1066,12 +1092,13 @@ function gridBookHtml(book, slice) {
     const active = state.selected === book.name ? 'is-active' : '';
     const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
     const dot = book.enabled ? 'on' : 'off';
-    const style = coverStyle(book.name, slice);
-    return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" style="${style}" title="${esc(book.name)}">
-        <span class="wbv-face">
-            <span class="wbv-face-dot ${dot}"></span>
-            ${BOOK_SVG}
-        </span>
+    const face = bookFaceHtml(bookModelOf(state.bookModel), {
+        className: 'wbv-face',
+        ...bookCoverOptions(book.name, slice),
+        children: `<span class="wbv-face-dot ${dot}"></span>`,
+    });
+    return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" title="${esc(book.name)}">
+        ${face}
         <span class="wbv-book-label">${esc(book.name)}<small>${cover ? '封面' : '无封面'}</small></span>
     </button>`;
 }
@@ -1085,10 +1112,10 @@ function detailHtml(slice) {
     const count = countEntries(state.selectedData);
     const tags = groupsOfBook(name);
     const custom = Object.hasOwn(state.spines, name) || Boolean(customCoverColor(name));
-    const style = coverStyle(name, slice);
+    const face = bookFaceHtml(bookModelOf(state.bookModel), { className: 'wbv-mini', ...bookCoverOptions(name, slice) });
 
     return `<div class="wbv-detail">
-        <span class="wbv-mini" style="${style}">${BOOK_SVG}</span>
+        ${face}
         <div class="wbv-detail-body">
             <div class="wbv-detail-name">${esc(name)}</div>
             <div class="wbv-detail-meta">
@@ -1308,13 +1335,7 @@ function renderReaderHead() {
     const count = countEntries(data);
 
     if (refs.readerMini) {
-        const image = coverImage(name);
-        refs.readerMini.style.setProperty('--wbv-c', coverColor(name));
-        if (image) {
-            refs.readerMini.style.setProperty('--wbv-cover', image);
-        } else {
-            refs.readerMini.style.removeProperty('--wbv-cover');
-        }
+        refs.readerMini.innerHTML = bookFaceHtml(bookModelOf(state.bookModel), bookCoverOptions(name));
     }
     if (refs.readerTitle) {
         refs.readerTitle.textContent = name;
@@ -1785,6 +1806,10 @@ async function handleAction(action, el) {
         case 'sort':
             toggleSortMode();
             return;
+        case 'book-model':
+            stopSortDrag();
+            chooseBookModel();
+            return;
         case 'page-prev':
             stopSortDrag();
             state.page = Math.max(0, state.page - 1);
@@ -2211,12 +2236,13 @@ function handleCoverFile(file) {
     }
 
     const name = state.selected;
+    const model = bookModelOf(state.bookModel);
     const mountedRoot = root;
     const reader = new FileReader();
     reader.onload = () => {
         const url = String(reader.result || '');
         if (!url || root !== mountedRoot) return;
-        openCropper(url).then((result) => {
+        openCropper(url, model).then((result) => {
             if (!result || root !== mountedRoot || !state.books.some((book) => book.name === name)) return;
             state.covers[name] = result.dataUrl;
             if (!state.spines[name]) {
@@ -2235,11 +2261,11 @@ function handleCoverFile(file) {
     reader.readAsDataURL(file);
 }
 
-async function openCropper(dataUrl) {
+async function openCropper(dataUrl, model) {
     const { close, body, onDismiss } = openModal(`
         <h3>裁切书籍封面</h3>
-        <p>拖动图片调整位置，双指或滑杆缩放。书模比例固定为 5 : 7。</p>
-        <div class="wbv-crop-stage">
+        <p>拖动图片调整位置，双指或滑杆缩放。当前书模「${model.name}」的封面比例为 ${model.width}:${model.height}（宽 : 高）。</p>
+        <div class="wbv-crop-stage" style="--wbv-book-ratio:${model.width} / ${model.height};--wbv-book-shape:${model.width / model.height}">
             <canvas></canvas>
             <div class="wbv-crop-frame"></div>
             <div class="wbv-crop-empty" data-role="crop-empty">载入图片中...</div>
@@ -2266,9 +2292,13 @@ async function openCropper(dataUrl) {
 
     return new Promise((resolve) => {
         let settled = false;
+        const resizeObserver = new ResizeObserver(() => {
+            if (!settled) measure();
+        });
         const finish = (value) => {
             if (settled) return;
             settled = true;
+            resizeObserver.disconnect();
             close();
             resolve(value);
         };
@@ -2335,9 +2365,11 @@ async function openCropper(dataUrl) {
         }
 
         image.onload = () => {
+            if (settled) return;
             ready = true;
             empty.style.display = 'none';
             measure();
+            resizeObserver.observe(stage);
         };
         image.onerror = () => {
             empty.textContent = '图片读取失败';
@@ -2428,8 +2460,9 @@ async function openCropper(dataUrl) {
         okBtn.addEventListener('click', () => {
             if (!ready) return;
             try {
-                const outW = 560;
-                const outH = 784;
+                const outputScale = Math.round(784 / model.height);
+                const outW = model.width * outputScale;
+                const outH = model.height * outputScale;
                 const out = document.createElement('canvas');
                 out.width = outW;
                 out.height = outH;
@@ -2534,6 +2567,75 @@ function openModal(innerHtml, extraClass = '') {
     body.showModal();
     dismissPanelDialog = dismiss;
     return { body, close, onDismiss: (callback) => { onCancel = callback; } };
+}
+
+function chooseBookModel() {
+    const { body, close } = openModal(`
+        <h3>选择书模</h3>
+        <p>左右切换预览，保存后应用到所有书的正面及阅读页顶部小书。已上传的封面会保留。</p>
+        <div class="wbv-model-carousel">
+            <button type="button" data-role="model-prev" aria-label="上一款书模">‹</button>
+            <div class="wbv-model-preview" data-role="model-preview"></div>
+            <button type="button" data-role="model-next" aria-label="下一款书模">›</button>
+        </div>
+        <div class="wbv-model-info" aria-live="polite" aria-atomic="true">
+            <strong data-role="model-name"></strong>
+            <p data-role="model-ratio"></p>
+            <p data-role="model-description"></p>
+            <p data-role="model-position"></p>
+        </div>
+        <p class="wbv-model-error" data-role="model-error" role="alert" hidden></p>
+        <div class="wbv-modal-actions">
+            <button type="button" data-role="model-cancel">取消</button>
+            <button type="button" class="primary" data-role="model-save">保存书模</button>
+        </div>
+    `, 'wbv-modal-model');
+    const get = (role) => body.querySelector(`[data-role="model-${role}"]`);
+    const preview = get('preview');
+    const name = get('name');
+    const ratio = get('ratio');
+    const description = get('description');
+    const position = get('position');
+    const error = get('error');
+    const sample = state.selected ? bookCoverOptions(state.selected) : {};
+    let index = BOOK_MODELS.indexOf(bookModelOf(state.bookModel));
+
+    const render = () => {
+        const model = BOOK_MODELS[index];
+        preview.innerHTML = bookFaceHtml(model, { ...sample, className: 'wbv-model-sample' });
+        name.textContent = model.name;
+        ratio.textContent = `封面比例（宽 : 高）${model.width}:${model.height}`;
+        description.textContent = model.description;
+        position.textContent = `${index + 1} / ${BOOK_MODELS.length}${model.id === state.bookModel ? ' · 当前使用' : ''}`;
+        error.hidden = true;
+    };
+    const step = (direction) => {
+        index = (index + direction + BOOK_MODELS.length) % BOOK_MODELS.length;
+        render();
+    };
+    get('prev').addEventListener('click', () => step(-1));
+    get('next').addEventListener('click', () => step(1));
+    body.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        event.stopPropagation();
+        step(event.key === 'ArrowLeft' ? -1 : 1);
+    });
+    get('cancel').addEventListener('click', close);
+    get('save').addEventListener('click', () => {
+        const model = BOOK_MODELS[index];
+        if (!writeSetting('bookModel', model.id)) {
+            error.textContent = '书模未保存，请检查浏览器存储后重试。';
+            error.hidden = false;
+            return;
+        }
+        state.bookModel = model.id;
+        close();
+        renderShelf();
+        renderReaderHead();
+        toast(`已使用「${model.name}」书模`);
+    });
+    render();
 }
 
 async function editBookColor(name, trigger) {

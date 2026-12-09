@@ -652,20 +652,101 @@
 }
 
 #wbv-root .wbv-face {
-    position: relative;
-    display: block;
     width: 100%;
-    aspect-ratio: 150 / 210;
-    border-radius: 4px 8px 8px 4px;
-    background-color: var(--wbv-c, var(--wbv-accent));
-    background-image: var(--wbv-cover, none);
-    background-size: cover;
-    background-position: center;
+    --wbv-book-radius: 4px 8px 8px 4px;
     box-shadow:
         0 16px 24px -16px var(--wbv-sh2),
         0 2px 3px var(--wbv-sh1);
-    overflow: hidden;
     transform-origin: left center;
+}
+
+.wbv-book-front {
+    position: relative;
+    display: block;
+    min-width: 0;
+    aspect-ratio: var(--wbv-book-ratio);
+    border-radius: var(--wbv-book-radius, 4px 8px 8px 4px);
+    isolation: isolate;
+}
+
+.wbv-book-cover {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    background-color: var(--wbv-c, var(--wbv-accent));
+    background-image: var(--wbv-cover, none);
+    /* 旧封面换比例时只改变留边，不拉伸、重新裁切或写回原图。 */
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.wbv-book-front[data-book-model='paperback'] .wbv-book-cover {
+    inset: 0.75% 1.5% 0.75% 0;
+    border-radius: 2px 3px 3px 2px;
+    box-shadow: inset 0 0 0 1px rgba(31, 26, 23, 0.22);
+}
+
+.wbv-book-front[data-book-model='paperback'] {
+    background: linear-gradient(90deg, #c8b9a0, #f8f3e5);
+    border-radius: 2px 4px 4px 2px;
+}
+
+.wbv-book-front[data-book-model='paperback'] .wbv-book-cover::after,
+.wbv-book-front[data-book-model='hardcover'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(24, 20, 18, 0.3), transparent 7%);
+    pointer-events: none;
+}
+
+.wbv-book-front[data-book-model='hardcover']::before {
+    content: '';
+    position: absolute;
+    inset: 3.75% 0 0.75% 5%;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--wbv-c, var(--wbv-accent)) 61%, #201c20);
+    z-index: -2;
+}
+
+.wbv-book-front[data-book-model='hardcover'] .wbv-book-cover {
+    inset: 0 11% 11% 0;
+    box-shadow: 1px 1px 2px rgba(25, 19, 15, 0.44), inset 0 0 0 1px rgba(25, 19, 15, 0.3);
+}
+
+.wbv-book-front[data-book-model='hardcover']::after {
+    content: '';
+    position: absolute;
+    inset: 8% 1.5% 3.5% 8%;
+    border-radius: 0 2px 2px 0;
+    background: repeating-linear-gradient(90deg, #f1e8d2 0 1px, #cbbb9e 1px 2px);
+    z-index: -1;
+}
+
+.wbv-book-front[data-book-model='cloth'] .wbv-book-cover::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 12%;
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.13) 0 1px, transparent 1px 2px),
+        repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 3px),
+        color-mix(in srgb, var(--wbv-c, var(--wbv-accent)) 65%, #29211e);
+}
+
+.wbv-book-front[data-book-model='cloth'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 4% 5% 4% 17%;
+    border: 1px solid rgba(218, 178, 99, 0.85);
+    border-radius: 1px;
+}
+
+.wbv-book-front[data-book-model='stitched'] .wbv-book-cover {
+    border-radius: 1px 3px 3px 1px;
+    box-shadow: inset 0 0 0 1px rgba(85, 58, 37, 0.37), 1px 1px #aa9576;
 }
 
 #wbv-root .wbv-bookcard.is-open .wbv-face {
@@ -680,7 +761,7 @@
     outline-offset: 1px;
 }
 
-#wbv-root .wbv-face::after {
+#wbv-root .wbv-face[data-book-model='classic'] .wbv-book-cover::after {
     content: '';
     position: absolute;
     inset: 0;
@@ -688,13 +769,17 @@
     background: linear-gradient(105deg, var(--wbv-s2), transparent 32%, transparent 72%, var(--wbv-sh1));
 }
 
-#wbv-root .wbv-book-model {
+.wbv-book-model,
+.wbv-book-decoration {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
-    mix-blend-mode: multiply;
     pointer-events: none;
+}
+
+.wbv-book-model {
+    mix-blend-mode: multiply;
 }
 
 #wbv-root .wbv-face-dot {
@@ -756,17 +841,10 @@
 }
 
 #wbv-root .wbv-mini {
-    position: relative;
     flex: 0 0 auto;
     width: 54px;
-    aspect-ratio: 150 / 210;
-    border-radius: 3px 6px 6px 3px;
-    background-color: var(--wbv-c, var(--wbv-accent));
-    background-image: var(--wbv-cover, none);
-    background-size: cover;
-    background-position: center;
+    --wbv-book-radius: 3px 6px 6px 3px;
     box-shadow: 0 10px 16px -11px var(--wbv-sh2);
-    overflow: hidden;
     transform: perspective(420px) rotateY(-8deg);
 }
 
@@ -924,17 +1002,18 @@
 }
 
 #wbv-root .wbv-reader-mini {
-    position: relative;
+    display: grid;
+    place-items: center;
     width: 26px;
-    aspect-ratio: 150 / 210;
-    border-radius: 2px 4px 4px 2px;
-    background-color: var(--wbv-c, var(--wbv-accent));
-    background-image: var(--wbv-cover, none);
-    background-size: cover;
-    background-position: center;
-    box-shadow: 0 5px 8px -6px var(--wbv-sh2);
+    height: calc(26px * 7 / 5);
     flex: 0 0 auto;
-    overflow: hidden;
+}
+
+#wbv-root .wbv-reader-mini .wbv-book-front {
+    /* 书模缩放在原有槽位内，标题、返回和刷新按钮不挪位。 */
+    width: min(100%, calc(26px * 7 / 5 * var(--wbv-book-shape)));
+    --wbv-book-radius: 2px 4px 4px 2px;
+    box-shadow: 0 5px 8px -6px var(--wbv-sh2);
 }
 
 #wbv-root .wbv-reader-name {
@@ -1634,12 +1713,77 @@
     cursor: not-allowed;
 }
 
+/* ---------- 书模预览 ---------- */
+
+.wbv-model-carousel {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
+}
+
+.wbv-model-carousel > button {
+    width: 100%;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 999px;
+    background: var(--wbv-s3);
+    font-size: 23px;
+    line-height: 1;
+}
+
+.wbv-model-carousel > button:hover {
+    background: var(--wbv-a2);
+}
+
+.wbv-model-preview {
+    display: grid;
+    place-items: center;
+    height: clamp(135px, 39vh, 216px);
+    height: clamp(135px, 39dvh, 216px);
+    padding: 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 12px;
+    background: radial-gradient(ellipse at 50% 28%, var(--wbv-h2), var(--wbv-s2) 75%);
+}
+
+.wbv-model-sample {
+    width: min(100%, calc(clamp(110px, 32vh, 182px) * var(--wbv-book-shape)));
+    width: min(100%, calc(clamp(110px, 32dvh, 182px) * var(--wbv-book-shape)));
+    box-shadow: 0 12px 19px -9px var(--wbv-sh3);
+}
+
+.wbv-model-info {
+    min-height: 84px;
+    margin: 10px 0 6px;
+    text-align: center;
+}
+
+.wbv-model-info strong {
+    font-size: 14px;
+}
+
+.wbv-model-info p {
+    margin: 2px 0 0;
+}
+
+.wbv-model-info [data-role='model-ratio'] {
+    color: var(--wbv-ink-2);
+}
+
+.wbv-modal .wbv-model-error {
+    color: var(--warning, #e67f7f);
+    margin-bottom: 8px;
+}
+
 /* ---------- 裁切器 ---------- */
 
 .wbv-crop-stage {
     position: relative;
-    width: min(100%, 292px);
-    aspect-ratio: 150 / 210;
+    width: min(100%, 292px, calc(50vh * var(--wbv-book-shape)));
+    width: min(100%, 292px, calc(50dvh * var(--wbv-book-shape)));
+    aspect-ratio: var(--wbv-book-ratio);
     margin: 4px auto 10px;
     border-radius: 8px;
     background: var(--wbv-s2);
@@ -1701,6 +1845,7 @@
 
 .wbv-crop-tools input[type='range'] {
     flex: 1 1 auto;
+    min-width: 0;
     accent-color: var(--wbv-a4);
 }
 
@@ -1900,7 +2045,8 @@
 
 /* ---------- 排序手势与跨层投放 ---------- */
 
-#wbv-root [data-act='sort'] {
+#wbv-root [data-act='sort'],
+#wbv-root [data-act='book-model'] {
     border-radius: 999px;
 }
 
