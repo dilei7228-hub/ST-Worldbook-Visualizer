@@ -209,6 +209,7 @@ const KEYS = {
     covers: 'wbv1:covers',
     groups: 'wbv1:groups',
     entryGroups: 'wbv1:entry-groups',
+    bookOrder: 'wbv1:book-order',
     settings: 'wbv1:settings',
 };
 
@@ -219,6 +220,9 @@ const state = {
     selectedLoading: false,
     gridOpenedBook: null,
     mode: 'shelf',
+    bookOrder: [],
+    sorting: false,
+    orderDirty: false,
     page: 0,
     lastSlice: null,
     query: '',
@@ -230,10 +234,7 @@ const state = {
     activeGroup: null,
     showGroups: false,
     originalSettings: false,
-    pendingSelectNew: false,
-    pendingSelectAt: 0,
-    pendingRenameFrom: null,
-    pendingRenameAt: 0,
+    pendingRename: null,
     reader: {
         open: false,
         name: null,
@@ -382,7 +383,10 @@ export async function init() {
     try {
         const script = await import('../../../../script.js');
         const worldInfo = await import('../../../../scripts/world-info.js');
-        const stAdapter = createSillyTavernAdapter({ script, worldInfo });
+        const { Popup, POPUP_RESULT } = await import('../../../../scripts/popup.js');
+        const { translate } = await import('../../../../scripts/i18n.js');
+        const { getSanitizedFilename, equalsIgnoreCaseAndAccents } = await import('../../../../scripts/utils.js');
+        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents });
 
         const host = document.getElementById('wi-holder');
         const worldInfoScope = document.getElementById('WorldInfo');
@@ -403,6 +407,8 @@ export async function init() {
         });
     } catch (error) {
         console.error('[WBV] 初始化失败', error);
+        releaseDrawerLock?.();
+        releaseDrawerLock = null;
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
         scope?.classList.remove('wbv-active');
         scope?.classList.remove('wbv-reading');
@@ -415,6 +421,10 @@ export async function init() {
 
 export function onDisable() {
     try {
+        stopSortDrag();
+        dismissPanelDialog?.();
+        releaseDrawerLock?.();
+        releaseDrawerLock = null;
         root?.remove();
         scope?.classList.remove('wbv-reading');
         scope?.classList.remove('wbv-active');
@@ -423,7 +433,6 @@ export function onDisable() {
         backToShelfBtn = null;
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
         document.getElementById('wbv-portal')?.remove();
-        document.querySelectorAll('.wbv-modal-backdrop').forEach((node) => node.remove());
         portal = null;
     } catch (error) {
         console.warn('[WBV] 清理失败', error);
@@ -440,6 +449,11 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     scope?.classList.add('wbv-active');
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
+    const savedOrder = readJson(KEYS.bookOrder, []);
+    state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
+    state.pendingRename = null;
+    state.sorting = false;
+    state.orderDirty = false;
     state.gridOpenedBook = null;
     state.colors = readJson(KEYS.colors, {});
     state.spines = readJson(KEYS.spines, {});
@@ -459,6 +473,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
 
     cacheRefs();
     wireEvents();
+    if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
     mountBackToShelfButton();
 
     // 上次留在原版模式的话，这次打开也直接恢复原版
@@ -501,6 +516,57 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     renderReader();
 }
 
+let releaseDrawerLock = null;
+
+function lockWorldDrawer(drawer) {
+    const icon = document.getElementById('WIDrawerIcon');
+    const toggle = icon?.closest('.drawer-toggle');
+    if (!drawer || !toggle) return null;
+    const wasPinned = drawer.classList.contains('pinnedOpen');
+    const iconWasPinned = icon.classList.contains('drawerPinnedOpen');
+    let open = drawer.classList.contains('openDrawer');
+    let manualClose = false;
+    let closeTimer;
+    drawer.classList.add('wbv-keep-open', 'pinnedOpen');
+    icon.classList.add('drawerPinnedOpen');
+
+    const onToggle = (event) => {
+        // Esc 和原版快捷操作也会模拟点击图标，只有实际点击顶栏允许关闭。
+        if (!event.isTrusted || !drawer.classList.contains('openDrawer')) return;
+        manualClose = true;
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => { manualClose = false; }, 0);
+    };
+    toggle.addEventListener('click', onToggle, true);
+    const observer = new MutationObserver(() => {
+        const nextOpen = drawer.classList.contains('openDrawer');
+        if (open && !nextOpen && !manualClose) {
+            drawer.classList.remove('closedDrawer');
+            drawer.classList.add('openDrawer');
+            icon.classList.remove('closedIcon');
+            icon.classList.add('openIcon');
+        } else {
+            open = nextOpen;
+            if (!open) {
+                stopSortDrag();
+                manualClose = false;
+            }
+        }
+        if (!drawer.classList.contains('pinnedOpen')) drawer.classList.add('pinnedOpen');
+        if (!icon.classList.contains('drawerPinnedOpen')) icon.classList.add('drawerPinnedOpen');
+    });
+    observer.observe(drawer, { attributes: true, attributeFilter: ['class'] });
+
+    return () => {
+        observer.disconnect();
+        clearTimeout(closeTimer);
+        toggle.removeEventListener('click', onToggle, true);
+        drawer.classList.remove('wbv-keep-open');
+        drawer.classList.toggle('pinnedOpen', wasPinned);
+        icon.classList.toggle('drawerPinnedOpen', iconWasPinned);
+    };
+}
+
 function shellHtml() {
     return `
 <div class="wbv-hero">
@@ -524,6 +590,11 @@ function shellHtml() {
         <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
     </div>
 
+    <div class="wbv-sort-tools">
+        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
+        <span id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</span>
+    </div>
+
     <div class="wbv-toolbar">
         <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
         <button class="wbv-chip" type="button" data-act="import">导入</button>
@@ -534,6 +605,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
     </div>
 
+    <div data-role="shelf-dialog"></div>
     <div class="wbv-group-strip" data-role="group-strip"></div>
 
     <div class="wbv-shelf-head">
@@ -556,6 +628,7 @@ function shellHtml() {
         </div>
         <button class="wbv-reader-refresh" type="button" data-act="reader-refresh" title="刷新目录">↻</button>
     </div>
+    <div data-role="reader-dialog"></div>
     <div class="wbv-openbook">
         <div class="wbv-toc-head">
             <span class="wbv-toc-title">目录</span>
@@ -574,6 +647,7 @@ function shellHtml() {
 </div>
 
 <input type="file" accept="image/*" data-role="cover-file" hidden>
+<input type="file" accept=".json,.png" data-role="import-file" hidden>
 `;
 }
 
@@ -587,6 +661,11 @@ function cacheRefs() {
     refs.shelfSearch = get('shelf-search');
     refs.shelfLabel = get('shelf-label');
     refs.shelfZone = get('shelf-zone');
+    refs.sortButton = root.querySelector('[data-act="sort"]');
+    refs.sortHint = root.querySelector('#wbv-sort-hint');
+    refs.shelfDialog = get('shelf-dialog');
+    refs.readerDialog = get('reader-dialog');
+    refs.importFile = get('import-file');
     refs.groupStrip = get('group-strip');
     refs.modeBtn = get('mode-btn');
     refs.originalBtn = get('original-btn');
@@ -606,8 +685,23 @@ function wireEvents() {
     root.addEventListener('click', onRootClick);
     root.addEventListener('input', onRootInput);
     root.addEventListener('change', onRootChange);
+    root.addEventListener('pointerdown', startSortPress);
+    root.addEventListener('contextmenu', (event) => {
+        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
+    });
+    root.addEventListener('dragstart', (event) => {
+        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
+    });
     root.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' && event.target === refs.shelfSearch) {
+        if (state.sorting && event.altKey && event.target.matches('[data-book]') && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+            event.preventDefault();
+            const name = event.target.dataset.book;
+            const index = currentList().findIndex((book) => book.name === name);
+            if (moveVisibleBook(name, index + (event.key === 'ArrowLeft' ? -1 : 1))) {
+                findSortBook(name)?.focus();
+            }
+        }
+        if (event.key === 'Enter' && event.target === refs.shelfSearch && !state.sorting) {
             event.preventDefault();
             const first = currentList()[0];
             if (first) selectBook(first.name);
@@ -720,6 +814,10 @@ function renameVisuals(oldName, newName) {
     writeJson(KEYS.covers, state.covers);
     writeJson(KEYS.entryGroups, state.entryGroups);
     writeJson(KEYS.groups, state.groups);
+    if (state.bookOrder.includes(oldName)) {
+        state.bookOrder = state.bookOrder.filter((name) => name !== newName).map((name) => name === oldName ? newName : name);
+        if (!state.orderDirty) writeJson(KEYS.bookOrder, state.bookOrder);
+    }
 }
 
 function isEnabled(name) {
@@ -761,48 +859,40 @@ function countEntries(data) {
 }
 
 async function refreshBooks({ loadSelected = false } = {}) {
+    const mountedRoot = root;
+    if (!mountedRoot) return;
     let books = [];
     try {
         books = (await adapter.getBooks()) || [];
+        if (root !== mountedRoot) return;
     } catch (error) {
         console.error('[WBV] 读取世界书列表失败', error);
+        return;
     }
 
     const previous = state.selected;
-    const previousNames = new Set(state.books.map((book) => book.name));
     const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
     ensureColors();
 
-    const addedNames = books.filter((book) => !previousNames.has(book.name)).map((book) => book.name);
-
-    if (state.pendingRenameFrom) {
-        const oldName = state.pendingRenameFrom;
-        if (!books.some((book) => book.name === oldName)) {
-            if (addedNames.length === 1) {
-                renameVisuals(oldName, addedNames[0]);
-                state.selected = addedNames[0];
-            }
-            state.pendingRenameFrom = null;
-        } else if (Date.now() - state.pendingRenameAt > 20000) {
-            state.pendingRenameFrom = null;
-        }
+    const rename = state.pendingRename;
+    if (rename && !books.some((book) => book.name === rename.from) && books.some((book) => book.name === rename.to)) {
+        renameVisuals(rename.from, rename.to);
+        if (state.selected === rename.from) state.selected = rename.to;
+        state.pendingRename = null;
     }
 
-    if (state.pendingSelectNew) {
-        const added = addedNames.filter((name) => name !== state.selected);
-        if (added.length) {
-            state.selected = added[added.length - 1];
-            state.pendingSelectNew = false;
-        } else if (Date.now() - state.pendingSelectAt > 15000) {
-            state.pendingSelectNew = false;
-        }
+    const byName = new Map(books.map((book) => [book.name, book]));
+    state.books = [];
+    for (const name of state.bookOrder) {
+        if (byName.has(name)) state.books.push(byName.get(name));
+        byName.delete(name);
     }
-
+    state.books.push(...byName.values());
     pruneGroups();
 
     if (!state.selected || !books.some((book) => book.name === state.selected)) {
-        state.selected = books[clamp(previousIndex, 0, books.length - 1)]?.name || books[0]?.name || null;
+        state.selected = state.books[clamp(previousIndex, 0, books.length - 1)]?.name || null;
     }
 
     if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
@@ -814,6 +904,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
     if (shouldLoad) {
         await loadSelectedData();
+        if (root !== mountedRoot) return;
     }
 
     state.page = clamp(state.page, 0, Math.max(0, Math.ceil(currentList().length / pageSize()) - 1));
@@ -914,7 +1005,7 @@ function renderGroups() {
 /* ------------------------------------------------------------------ */
 
 function renderShelf() {
-    if (!refs.shelfZone) return;
+    if (!root || !refs.shelfZone) return;
     const list = currentList();
     const per = pageSize();
     const pages = Math.max(1, Math.ceil(list.length / per));
@@ -953,7 +1044,13 @@ function renderShelf() {
         </div>`;
     }
 
-    refs.shelfZone.innerHTML = content + detailHtml(slice);
+    root.classList.toggle('wbv-sorting', state.sorting);
+    refs.sortButton.textContent = state.sorting ? '完成排序' : '编辑排序';
+    refs.sortButton.setAttribute('aria-pressed', String(state.sorting));
+    refs.sortButton.classList.toggle('active', state.sorting);
+    refs.sortHint.hidden = !state.sorting;
+    refs.shelfZone.innerHTML = content + (state.sorting ? '' : detailHtml(slice));
+    if (sortDrag?.active) findSortBook(sortDrag.name)?.classList.add('wbv-sort-source');
 }
 
 function spineBookHtml(book, slice) {
@@ -1025,6 +1122,171 @@ function detailHtml(slice) {
             </div>
         </div>
     </div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 跨层长按排序                                                        */
+/* ------------------------------------------------------------------ */
+
+let sortDrag = null;
+
+function findSortBook(name) {
+    return [...refs.shelfZone.querySelectorAll('[data-book]')].find((book) => book.dataset.book === name);
+}
+
+function toggleSortMode() {
+    stopSortDrag();
+    if (state.sorting && state.orderDirty) {
+        const names = state.books.map((book) => book.name);
+        if (!writeJson(KEYS.bookOrder, names)) {
+            toast('顺序未保存，请检查浏览器存储后重试');
+            return false;
+        }
+        state.bookOrder = names;
+        state.orderDirty = false;
+        toast('已保存书架顺序');
+    }
+    state.sorting = !state.sorting;
+    renderShelf();
+    return true;
+}
+
+// 只重排筛选结果占用的位置；搜索/分组中看不到的书留在原位。
+function moveVisibleBook(name, index) {
+    const list = currentList().slice();
+    const from = list.findIndex((book) => book.name === name);
+    index = clamp(index, 0, list.length - 1);
+    if (from < 0 || from === index) return false;
+    const visible = new Set(list.map((book) => book.name));
+    list.splice(index, 0, list.splice(from, 1)[0]);
+    let i = 0;
+    state.books = state.books.map((book) => visible.has(book.name) ? list[i++] : book);
+    state.bookOrder = state.books.map((book) => book.name);
+    state.orderDirty = true;
+    state.page = Math.floor(index / pageSize());
+    renderShelf();
+    return true;
+}
+
+function startSortPress(event) {
+    if (!state.sorting || sortDrag || dismissPanelDialog || !event.isPrimary || event.button !== 0) return;
+    const book = event.target.closest('[data-book]');
+    if (!book || !refs.shelfZone.contains(book)) return;
+
+    const controller = new AbortController();
+    const drag = sortDrag = {
+        name: book.dataset.book,
+        pointer: event.pointerId,
+        host: root,
+        controller,
+        x: event.clientX,
+        y: event.clientY,
+    };
+    const opts = { signal: controller.signal };
+    drag.pressTimer = setTimeout(() => {
+        if (!book.isConnected) return stopSortDrag();
+        try {
+            // 捕获在不会因翻层而被重绘的根节点上。
+            drag.host.setPointerCapture(drag.pointer);
+        } catch {
+            return stopSortDrag();
+        }
+        drag.active = true;
+        drag.ghost = document.createElement('div');
+        drag.ghost.className = 'wbv-sort-ghost';
+        drag.ghost.textContent = drag.name;
+        drag.ghost.setAttribute('aria-hidden', 'true');
+        ensurePortal().appendChild(drag.ghost);
+        book.classList.add('wbv-sort-source');
+        updateSortTarget(drag);
+    }, 280);
+    window.addEventListener('pointermove', (move) => {
+        if (move.pointerId !== drag.pointer) return;
+        if (!drag.active) {
+            if (Math.hypot(move.clientX - drag.x, move.clientY - drag.y) > 10) stopSortDrag();
+            return;
+        }
+        drag.x = move.clientX;
+        drag.y = move.clientY;
+        updateSortTarget(drag);
+    }, opts);
+    window.addEventListener('pointerup', (up) => {
+        if (up.pointerId !== drag.pointer) return;
+        const drop = drag.active ? sortHit(up.clientX, up.clientY).drop : null;
+        stopSortDrag();
+        if (drop) {
+            const from = currentList().findIndex((item) => item.name === drag.name);
+            const first = state.page * pageSize();
+            const last = first + state.lastSlice.length - 1;
+            // 移除起点后索引会移动，但放入的书必须留在松手的层上。
+            moveVisibleBook(drag.name, clamp(drop.index - (from < drop.index ? 1 : 0), first, last));
+        }
+    }, opts);
+    window.addEventListener('pointercancel', (cancel) => {
+        if (cancel.pointerId === drag.pointer) stopSortDrag();
+    }, opts);
+    drag.host.addEventListener('lostpointercapture', (lost) => {
+        if (lost.pointerId === drag.pointer) stopSortDrag();
+    }, opts);
+    window.addEventListener('blur', stopSortDrag, opts);
+}
+
+function stopSortDrag() {
+    const drag = sortDrag;
+    if (!drag) return;
+    sortDrag = null;
+    drag.controller.abort();
+    clearTimeout(drag.pressTimer);
+    clearTimeout(drag.pageTimer);
+    drag.ghost?.remove();
+    drag.hoverPager?.classList.remove('wbv-sort-hover');
+    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
+    findSortBook(drag.name)?.classList.remove('wbv-sort-source');
+    if (drag.host.hasPointerCapture(drag.pointer)) drag.host.releasePointerCapture(drag.pointer);
+}
+
+function sortHit(x, y) {
+    const hit = document.elementFromPoint(x, y);
+    if (!hit || !root.contains(hit)) return {};
+    const pager = hit.closest('.wbv-pager button:not(:disabled)');
+    if (pager) return { pager };
+    const surface = hit.closest('.wbv-shelf-board, .wbv-grid');
+    if (!surface) return {};
+    const books = [...surface.querySelectorAll('[data-book]')];
+    if (!books.length) return {};
+    // 空隙和空白位置也可放书。网格先找最近的一行，再判断左右半边。
+    const boxDistance = (rect) => Math.max(0, rect.left - x, x - rect.right)
+        + (state.mode === 'grid' ? Math.max(0, rect.top - y, y - rect.bottom) * 2 : 0);
+    const book = hit.closest('[data-book]') || books.reduce((best, item) => (
+        boxDistance(item.getBoundingClientRect()) < boxDistance(best.getBoundingClientRect()) ? item : best
+    ));
+    const rect = book.getBoundingClientRect();
+    const after = x >= rect.left + rect.width / 2;
+    return { drop: { book, after, index: state.page * pageSize() + books.indexOf(book) + Number(after) } };
+}
+
+function updateSortTarget(drag) {
+    drag.ghost.style.transform = `translate(${drag.x + 12}px, ${drag.y + 12}px)`;
+    const { pager, drop } = sortHit(drag.x, drag.y);
+    if (pager !== drag.hoverPager) {
+        clearTimeout(drag.pageTimer);
+        drag.hoverPager?.classList.remove('wbv-sort-hover');
+        drag.hoverPager = pager;
+        if (pager) {
+            pager.classList.add('wbv-sort-hover');
+            const flip = () => {
+                if (sortDrag !== drag || sortHit(drag.x, drag.y).pager !== pager) return;
+                state.page += pager.dataset.act === 'page-next' ? 1 : -1;
+                renderShelf();
+                if (!pager.disabled) drag.pageTimer = setTimeout(flip, 800);
+                else updateSortTarget(drag);
+            };
+            drag.pageTimer = setTimeout(flip, 500);
+        }
+    }
+    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
+    drag.marker = drop?.book;
+    drop?.book.classList.add(drop.after ? 'wbv-sort-after' : 'wbv-sort-before');
 }
 
 /* ------------------------------------------------------------------ */
@@ -1414,6 +1676,11 @@ function collectEntryPatch(card) {
 /* ------------------------------------------------------------------ */
 
 async function onRootClick(event) {
+    if (dismissPanelDialog && !event.target.closest('.wbv-modal')) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+    }
     const actionEl = event.target.closest('[data-act]');
     if (actionEl) {
         const action = actionEl.dataset.act;
@@ -1429,7 +1696,7 @@ async function onRootClick(event) {
     }
 
     const bookEl = event.target.closest('[data-book]');
-    if (bookEl) {
+    if (bookEl && !state.sorting) {
         await selectBook(bookEl.dataset.book);
     }
 }
@@ -1448,6 +1715,7 @@ function onRootInput(event) {
     markEditorDirty(event.target);
     const role = event.target.dataset.role;
     if (role === 'shelf-search') {
+        stopSortDrag();
         state.query = event.target.value;
         state.page = 0;
         renderShelf();
@@ -1465,6 +1733,35 @@ function onRootChange(event) {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (file) handleCoverFile(file);
+    } else if (role === 'import-file') {
+        const file = event.target.files?.[0];
+        event.target.value = '';
+        if (file) runBookManagement('importBook', file).catch((error) => {
+            console.error('[WBV] 导入失败', error);
+            toast('导入失败，请重试');
+        });
+    }
+}
+
+let bookManagementBusy = false;
+
+async function runBookManagement(operation, target) {
+    if (bookManagementBusy || !adapter[operation]) return;
+    bookManagementBusy = true;
+    const currentAdapter = adapter;
+    try {
+        const namesBefore = new Set(state.books.map((book) => book.name));
+        const name = await currentAdapter[operation](target);
+        if (!root || adapter !== currentAdapter) return;
+        await refreshBooks();
+        const newName = typeof name === 'string' ? name : operation === 'importBook'
+            ? state.books.find((book) => !namesBefore.has(book.name))?.name : null;
+        if (newName && state.books.some((book) => book.name === newName)) {
+            await selectBook(newName);
+        }
+    } finally {
+        state.pendingRename = null;
+        bookManagementBusy = false;
     }
 }
 
@@ -1492,21 +1789,28 @@ async function handleAction(action, el) {
             await selectBook(target.name);
             return;
         }
+        case 'sort':
+            toggleSortMode();
+            return;
         case 'page-prev':
+            stopSortDrag();
             state.page = Math.max(0, state.page - 1);
             renderShelf();
             return;
         case 'page-next':
+            stopSortDrag();
             state.page += 1;
             renderShelf();
             return;
         case 'clear-search':
+            stopSortDrag();
             state.query = '';
             if (refs.shelfSearch) refs.shelfSearch.value = '';
             state.page = state.selected ? pageOfBook(state.selected) : 0;
             renderShelf();
             return;
         case 'mode':
+            stopSortDrag();
             state.mode = state.mode === 'grid' ? 'shelf' : 'grid';
             state.gridOpenedBook = null;
             writeSetting('mode', state.mode);
@@ -1519,18 +1823,10 @@ async function handleAction(action, el) {
             else enterOriginalMode();
             return;
         case 'create':
-            state.pendingSelectNew = true;
-            state.pendingSelectAt = Date.now();
-            await adapter.createBook?.();
-            toast('请在弹出的窗口中输入新书名称');
-            setTimeout(() => refreshBooks(), 900);
+            await runBookManagement('createBook');
             return;
         case 'import':
-            state.pendingSelectNew = true;
-            state.pendingSelectAt = Date.now();
-            await adapter.importBook?.();
-            toast('请选择要导入的世界书文件');
-            setTimeout(() => refreshBooks(), 1200);
+            refs.importFile.click();
             return;
         case 'export':
             if (!state.selected) return toast('先选一本书');
@@ -1561,12 +1857,14 @@ async function handleAction(action, el) {
             return;
         }
         case 'view-groups':
+            stopSortDrag();
             state.showGroups = !state.showGroups;
             if (!state.showGroups) state.activeGroup = null;
             renderGroups();
             renderShelf();
             return;
         case 'filter-group':
+            stopSortDrag();
             state.activeGroup = group || null;
             state.page = 0;
             renderGroups();
@@ -1699,23 +1997,10 @@ async function handleAction(action, el) {
             return;
         }
         case 'rename':
-            if (!state.selected) return;
-            state.pendingRenameFrom = state.selected;
-            state.pendingRenameAt = Date.now();
-            await adapter.renameBook?.(state.selected);
-            setTimeout(() => refreshBooks(), 900);
-            return;
         case 'duplicate':
-            if (!state.selected) return;
-            state.pendingSelectNew = true;
-            state.pendingSelectAt = Date.now();
-            await adapter.duplicateBook?.(state.selected);
-            setTimeout(() => refreshBooks(), 900);
-            return;
         case 'delete':
             if (!state.selected) return;
-            await adapter.deleteBook?.(state.selected);
-            setTimeout(() => refreshBooks(), 900);
+            await runBookManagement(`${action}Book`, state.selected);
             return;
         default:
             return;
@@ -1879,6 +2164,7 @@ function mountBackToShelfButton() {
 }
 
 function enterOriginalMode() {
+    if (state.sorting && !toggleSortMode()) return;
     if (state.reader.open) exitReader();
     state.originalSettings = true;
     writeSetting('originalMode', true);
@@ -1931,14 +2217,14 @@ function handleCoverFile(file) {
         return;
     }
 
+    const name = state.selected;
+    const mountedRoot = root;
     const reader = new FileReader();
     reader.onload = () => {
         const url = String(reader.result || '');
-        if (!url) return;
+        if (!url || root !== mountedRoot) return;
         openCropper(url).then((result) => {
-            if (!result) return;
-            const name = state.selected;
-            if (!name) return;
+            if (!result || root !== mountedRoot || !state.books.some((book) => book.name === name)) return;
             state.covers[name] = result.dataUrl;
             if (!state.spines[name]) {
                 state.spines[name] = result.color;
@@ -1957,7 +2243,7 @@ function handleCoverFile(file) {
 }
 
 async function openCropper(dataUrl) {
-    const { close, body, backdrop } = openModal(`
+    const { close, body, onDismiss } = openModal(`
         <h3>裁切书籍封面</h3>
         <p>拖动图片调整位置，双指或滑杆缩放。书模比例固定为 5 : 7。</p>
         <div class="wbv-crop-stage">
@@ -1987,11 +2273,9 @@ async function openCropper(dataUrl) {
 
     return new Promise((resolve) => {
         let settled = false;
-        let keyHandler = null;
         const finish = (value) => {
             if (settled) return;
             settled = true;
-            if (keyHandler) document.removeEventListener('keydown', keyHandler);
             close();
             resolve(value);
         };
@@ -2195,15 +2479,8 @@ async function openCropper(dataUrl) {
             }
         });
 
-        backdrop.addEventListener('click', (event) => {
-            if (event.target === backdrop) finish(null);
-        });
-
-        const onKey = (event) => {
-            if (event.key === 'Escape') finish(null);
-        };
-        keyHandler = onKey;
-        document.addEventListener('keydown', onKey);
+        onDismiss(() => finish(null));
+        cancelBtn.focus({ preventScroll: true });
     });
 }
 
@@ -2211,12 +2488,7 @@ async function openCropper(dataUrl) {
 /* 弹窗与提示                                                          */
 /* ------------------------------------------------------------------ */
 
-/**
- * 弹窗统一挂到 #wbv-portal 里。
- * SillyTavern 全局样式给 html 加了 transform，position: fixed 的包含块会变成 html，
- * 直接挂 body 会让弹窗在手机/平板竖屏下偏移到屏幕上方；
- * Portal 用显式 100vw x 100dvh 撑满视口，弹窗在它内部居中，任何屏幕尺寸都锁死中间。
- */
+// 只有提示条和拖动预览需要全屏层；编辑表单留在当前书架或阅读区。
 let portal = null;
 
 function ensurePortal() {
@@ -2232,31 +2504,43 @@ function ensurePortal() {
     return portal;
 }
 
+let dismissPanelDialog = null;
+
 function openModal(innerHtml, extraClass = '') {
-    const backdrop = document.createElement('div');
-    backdrop.className = 'wbv-modal-backdrop';
-    const modal = document.createElement('div');
-    modal.className = `wbv-modal ${extraClass}`.trim();
-    modal.innerHTML = innerHtml;
-    backdrop.appendChild(modal);
-    ensurePortal().appendChild(backdrop);
-
-    let closed = false;
+    dismissPanelDialog?.();
+    const trigger = document.activeElement;
+    const host = state.reader.open ? refs.readerDialog : refs.shelfDialog;
+    const body = document.createElement('section');
+    body.className = `wbv-modal ${extraClass}`.trim();
+    body.innerHTML = innerHtml;
+    body.setAttribute('role', 'dialog');
+    const heading = body.querySelector('h3');
+    if (heading) body.setAttribute('aria-label', heading.textContent);
+    host.appendChild(body);
+    const suspended = [...host.parentElement.children].filter((node) => node !== host && !node.inert);
+    suspended.forEach((node) => { node.inert = true; });
+    let onCancel;
+    const dismiss = () => onCancel ? onCancel() : close();
     const close = () => {
-        if (closed) return;
-        closed = true;
-        backdrop.remove();
+        body.remove();
+        suspended.forEach((node) => { node.inert = false; });
+        if (dismissPanelDialog === dismiss) dismissPanelDialog = null;
+        if (trigger?.isConnected) trigger.focus({ preventScroll: true });
     };
-    backdrop.addEventListener('click', (event) => {
-        if (event.target === backdrop) close();
+    dismissPanelDialog = dismiss;
+    body.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        dismiss();
     });
-
-    return { backdrop, modal, body: modal, close };
+    body.scrollIntoView?.({ block: 'nearest' });
+    return { body, close, onDismiss: (callback) => { onCancel = callback; } };
 }
 
 async function editBookColor(name, trigger) {
     const initialColor = state.mode === 'grid' ? coverColor(name) : spineColor(name);
-    const { backdrop, body, close } = openModal(`
+    const { onDismiss, body, close } = openModal(`
         <form class="wbv-color-form">
             <h3 id="wbv-book-color-title">书本配色</h3>
             <div data-role="color-picker">
@@ -2275,7 +2559,6 @@ async function editBookColor(name, trigger) {
         </form>
     `);
     body.setAttribute('role', 'dialog');
-    body.setAttribute('aria-modal', 'true');
     body.setAttribute('aria-labelledby', 'wbv-book-color-title');
     const form = body.querySelector('form');
     const picker = form.querySelector('[data-role="color-picker"]');
@@ -2306,15 +2589,9 @@ async function editBookColor(name, trigger) {
             ok.disabled = !spine.checked && !cover.checked;
         });
         cancel.addEventListener('click', () => finish(null));
-        backdrop.addEventListener('click', (event) => {
-            if (event.target === backdrop) finish(null);
-        });
+        onDismiss(() => finish(null));
         body.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                finish(null);
-            } else if (event.key === 'Tab') {
+            if (event.key === 'Tab') {
                 const fields = (scope.hidden ? [input, cancel, ok] : [spine, cover, cancel, ok])
                     .filter((field) => !field.disabled);
                 const first = fields[0];
@@ -2347,50 +2624,55 @@ async function editBookColor(name, trigger) {
     else if (state.selected === name) root?.querySelector('[data-act="book-color"]')?.focus();
 }
 
-function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定' }) {
-    const { backdrop, body, close } = openModal(`
-        <h3>${esc(title)}</h3>
-        <p>${esc(text)}</p>
-        <input type="text" data-role="prompt-input" placeholder="${esc(placeholder)}" value="${esc(value)}">
-        <div class="wbv-modal-actions">
-            <button type="button" data-role="prompt-cancel">取消</button>
-            <button type="button" class="primary" data-role="prompt-ok">${esc(confirm)}</button>
-        </div>
+function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定', validate }) {
+    const { body, close, onDismiss } = openModal(`
+        <form>
+            <h3>${esc(title)}</h3>
+            <p>${esc(text)}</p>
+            <input type="text" aria-label="${esc(title)}" placeholder="${esc(placeholder)}" value="${esc(value)}">
+            <p data-role="prompt-error" role="alert" hidden></p>
+            <div class="wbv-modal-actions">
+                <button type="button" data-role="prompt-cancel">取消</button>
+                <button type="submit" class="primary">${esc(confirm)}</button>
+            </div>
+        </form>
     `);
-
-    const input = body.querySelector('[data-role="prompt-input"]');
-    const ok = body.querySelector('[data-role="prompt-ok"]');
-    const cancel = body.querySelector('[data-role="prompt-cancel"]');
-
+    const form = body.querySelector('form');
+    const input = form.querySelector('input');
+    const ok = form.querySelector('[type="submit"]');
+    const errorNode = form.querySelector('[data-role="prompt-error"]');
     return new Promise((resolve) => {
         let settled = false;
-        const finish = (result) => {
+        const finish = (value) => {
             if (settled) return;
             settled = true;
             close();
-            resolve(result);
+            resolve(value);
         };
-        ok.addEventListener('click', () => finish(input.value));
-        cancel.addEventListener('click', () => finish(null));
-        backdrop.addEventListener('click', (event) => {
-            if (event.target === backdrop) finish(null);
-        });
-        input.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                finish(input.value);
+        onDismiss(() => finish(null));
+        form.querySelector('[data-role="prompt-cancel"]').addEventListener('click', () => finish(null));
+        form.addEventListener('submit', async (event) => {
+            event.preventDefault();
+            if (ok.disabled) return;
+            ok.disabled = true;
+            try {
+                finish(validate ? await validate(input.value) : input.value);
+            } catch (error) {
+                if (!settled) {
+                    errorNode.textContent = error.message;
+                    errorNode.hidden = false;
+                    ok.disabled = false;
+                    input.focus();
+                }
             }
-            if (event.key === 'Escape') finish(null);
         });
-        setTimeout(() => {
-            input.focus();
-            input.select();
-        }, 30);
+        input.focus({ preventScroll: true });
+        input.select();
     });
 }
 
 function confirmDialog({ title, text, confirm = '确定', danger = false }) {
-    const { backdrop, body, close } = openModal(`
+    const { body, close, onDismiss } = openModal(`
         <h3>${esc(title)}</h3>
         <p>${esc(text)}</p>
         <div class="wbv-modal-actions">
@@ -2398,23 +2680,17 @@ function confirmDialog({ title, text, confirm = '确定', danger = false }) {
             <button type="button" class="primary ${danger ? 'is-danger' : ''}" data-role="confirm-ok">${esc(confirm)}</button>
         </div>
     `);
-
     const ok = body.querySelector('[data-role="confirm-ok"]');
     const cancel = body.querySelector('[data-role="confirm-cancel"]');
-
     return new Promise((resolve) => {
-        let settled = false;
         const finish = (result) => {
-            if (settled) return;
-            settled = true;
             close();
             resolve(result);
         };
+        onDismiss(() => finish(false));
         ok.addEventListener('click', () => finish(true));
         cancel.addEventListener('click', () => finish(false));
-        backdrop.addEventListener('click', (event) => {
-            if (event.target === backdrop) finish(false);
-        });
+        cancel.focus({ preventScroll: true });
     });
 }
 
@@ -2437,7 +2713,7 @@ function toast(message) {
 /* SillyTavern 适配器                                                  */
 /* ------------------------------------------------------------------ */
 
-function createSillyTavernAdapter({ script, worldInfo }) {
+function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents }) {
     let booksChangedCallback = null;
     let bookUpdatedCallback = null;
     let drawerCallback = null;
@@ -2471,6 +2747,59 @@ function createSillyTavernAdapter({ script, worldInfo }) {
     async function waitForEditor(name) {
         await openBook(name);
         await sleep(180);
+    }
+
+    async function availableName(value, previous) {
+        const input = value.trim();
+        if (!input) throw new Error('请输入世界书名称');
+        if (input === previous) return null;
+        const name = await getSanitizedFilename(input);
+        if (!name || name === '.' || name === '..') throw new Error('这个名称不可用，请换一个');
+        if (worldNames().some((existing) => equalsIgnoreCaseAndAccents(existing, name))) {
+            throw new Error('已有同名世界书，请换一个名称');
+        }
+        return name;
+    }
+
+    // 只替换这次书架操作对应的输入/确认；真正的改名、删除和导入仍由宿主处理。
+    // 这样不会丢失宿主对全局启用、角色/人物设定关联及导入格式的处理。
+    async function withShelfDialogs({ input, confirm }, operation) {
+        const originalInput = Popup.show.input;
+        const originalConfirm = Popup.show.confirm;
+        const mountedRoot = root;
+        const routedInput = (header, text, value, options) => {
+            if (!input || header !== input.header) return originalInput(header, text, value, options);
+            if (root !== mountedRoot || !root) return null;
+            return input.open(value);
+        };
+        const routedConfirm = async (header, text, options) => {
+            const dialog = confirm?.(header, text);
+            if (!dialog) return await originalConfirm(header, text, options);
+            if (!root || root !== mountedRoot) return POPUP_RESULT.CANCELLED;
+            const answer = await confirmDialog(dialog);
+            dialog.onAnswer?.(answer);
+            return answer ? POPUP_RESULT.AFFIRMATIVE : POPUP_RESULT.NEGATIVE;
+        };
+        if (input) Popup.show.input = routedInput;
+        if (confirm) Popup.show.confirm = routedConfirm;
+        try {
+            return await operation();
+        } finally {
+            if (Popup.show.input === routedInput) Popup.show.input = originalInput;
+            if (Popup.show.confirm === routedConfirm) Popup.show.confirm = originalConfirm;
+        }
+    }
+
+    async function prepareWorldAction(name) {
+        const index = worldNames().indexOf(name);
+        const select = editorSelect();
+        if (index < 0 || !select || !globalThis.jQuery) throw new Error('找不到原版世界书操作');
+        select.value = String(index);
+        await worldInfo.showWorldEditor(name);
+    }
+
+    function runWorldAction(id) {
+        return globalThis.jQuery(document.getElementById(id)).triggerHandler('click');
     }
 
     const adapter = {
@@ -2551,11 +2880,26 @@ function createSillyTavernAdapter({ script, worldInfo }) {
         },
 
         async createBook() {
-            document.getElementById('world_create_button')?.click();
+            const name = await promptDialog({
+                title: '创建世界书', text: '给新世界书起个名字。', confirm: '创建',
+                value: worldInfo.getFreeWorldName(), validate: (value) => availableName(value),
+            });
+            if (!name) return;
+            if (!await worldInfo.createNewWorldInfo(name)) throw new Error('创建世界书失败');
+            if (!worldNames().includes(name)) throw new Error('没有找到新建的世界书');
+            toast(`已创建「${name}」`);
+            return name;
         },
 
-        async importBook() {
-            document.getElementById('world_import_button')?.click();
+        async importBook(file) {
+            if (!/\.(json|png)$/.test(file.name.toLowerCase())) return toast('请选择 JSON 或 PNG 世界书文件');
+            if (/\.png$/i.test(file.name) && !file.name.endsWith('.png')) {
+                file = new File([file], file.name.replace(/\.png$/i, '.png'), { type: file.type });
+            }
+            await withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
+                title: '覆盖世界书', text: document.createRange().createContextualFragment(text).textContent,
+                confirm: '覆盖', danger: true,
+            } : null }, () => worldInfo.importWorldInfo(file));
         },
 
         async exportBook(name) {
@@ -2564,18 +2908,60 @@ function createSillyTavernAdapter({ script, worldInfo }) {
         },
 
         async renameBook(name) {
-            await waitForEditor(name);
-            document.getElementById('world_popup_name_button')?.click();
+            await prepareWorldAction(name);
+            if (!root) return;
+            let renamed;
+            await withShelfDialogs({
+                input: {
+                    header: 'Rename World Info',
+                    open: async () => {
+                        renamed = await promptDialog({
+                            title: '重命名世界书', text: `为「${name}」输入新名称。`, value: name, confirm: '保存',
+                            validate: (value) => availableName(value, name),
+                        });
+                        if (renamed) state.pendingRename = { from: name, to: renamed };
+                        return renamed;
+                    },
+                },
+                confirm: (header, text) => header === translate('World/Lorebook renamed!') ? {
+                    title: '更新角色关联',
+                    text: document.createRange().createContextualFragment(text).textContent,
+                    confirm: '更新关联',
+                } : null,
+            }, () => runWorldAction('world_popup_name_button'));
+            if (!renamed) return;
+            const names = worldNames();
+            if (!names.includes(renamed) || names.includes(name)) throw new Error('世界书重命名未完成');
+            toast(`已重命名为「${renamed}」`);
+            return renamed;
         },
 
         async duplicateBook(name) {
-            await waitForEditor(name);
-            document.getElementById('world_duplicate')?.click();
+            const copy = await promptDialog({
+                title: '复制世界书', text: `为「${name}」的副本输入名称。`, confirm: '复制',
+                value: worldInfo.getFreeWorldName(name), validate: (value) => availableName(value),
+            });
+            if (!copy) return;
+            const data = await worldInfo.loadWorldInfo(name);
+            if (!data) throw new Error('无法读取原世界书');
+            await worldInfo.saveWorldInfo(copy, data, true);
+            await worldInfo.updateWorldInfoList();
+            if (!worldNames().includes(copy)) throw new Error('没有找到复制的世界书');
+            toast(`已复制为「${copy}」`);
+            return copy;
         },
 
         async deleteBook(name) {
-            await waitForEditor(name);
-            document.getElementById('world_popup_delete')?.click();
+            await prepareWorldAction(name);
+            if (!root) return;
+            let accepted = false;
+            await withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
+                title: '删除世界书', text: `确定删除「${name}」吗？此操作不能撤销。`, confirm: '删除', danger: true,
+                onAnswer: (answer) => { accepted = answer; },
+            } : null }, () => runWorldAction('world_popup_delete'));
+            if (!accepted) return;
+            if (worldNames().includes(name)) throw new Error('世界书删除未完成');
+            toast(`已删除「${name}」`);
         },
 
         async newEntry(name) {
@@ -2615,10 +3001,11 @@ function createSillyTavernAdapter({ script, worldInfo }) {
             drawerCallback = callback;
             const drawer = document.getElementById('WorldInfo');
             if (drawer && !drawerObserver) {
+                let wasOpen = drawer.classList.contains('openDrawer');
                 drawerObserver = new MutationObserver(() => {
-                    if (drawer.classList.contains('openDrawer')) {
-                        drawerCallback?.();
-                    }
+                    const open = drawer.classList.contains('openDrawer');
+                    if (open && !wasOpen && root) drawerCallback?.();
+                    wasOpen = open;
                 });
                 drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['class'] });
             }

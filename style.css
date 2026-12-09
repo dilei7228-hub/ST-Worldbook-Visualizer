@@ -1446,14 +1446,8 @@
     color: #f6c1c1;
 }
 
-/* ---------- 弹窗容器（Portal） ---------- */
+/* ---------- 提示和拖动预览层 ---------- */
 
-/*
- * SillyTavern 的全局样式里有 `html { -webkit-transform: translateZ(0) }`，
- * 这会让 html 成为 position: fixed 的包含块，弹窗因此不再相对屏幕定位，
- * 在手机/平板竖屏下会被顶到页面上方。所以这里不再依赖 inset/vh：
- * Portal 用显式 100vw x 100dvh 撑满视口，弹窗在 Portal 内绝对居中。
- */
 #wbv-portal {
     position: fixed;
     top: 0;
@@ -1470,43 +1464,12 @@
     pointer-events: auto;
 }
 
-/* ---------- 弹窗 ---------- */
-
-.wbv-modal-backdrop {
-    position: absolute;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding: 18px;
-    /* 遮罩：主题底色 + 中性暗色，深浅主题都能压暗背景 */
-    background: color-mix(in srgb, var(--wbv-tint) 40%, rgba(0, 0, 0, 0.6));
-    backdrop-filter: blur(7px);
-    -webkit-backdrop-filter: blur(7px);
-    animation: wbv-fade 0.18s ease;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-}
-
-@keyframes wbv-fade {
-    from {
-        opacity: 0;
-    }
-    to {
-        opacity: 1;
-    }
-}
+/* ---------- 书架内部编辑 ---------- */
 
 .wbv-modal {
-    /* margin: auto 上下留白 -> 放得下时精确居中，放不下时可滚动且不裁顶 */
-    margin: auto 0;
-    width: min(92vw, 380px);
-    max-width: 100%;
-    max-height: calc(100dvh - 36px);
-    overflow: auto;
+    box-sizing: border-box;
+    margin: 8px auto 12px;
+    width: min(100%, 420px);
     padding: 16px;
     border-radius: 20px;
     color: var(--wbv-ink);
@@ -1894,4 +1857,88 @@
 /* 原版设置默认收起 */
 #wiTopBlock.wbv-original-hidden {
     display: none !important;
+}
+
+/* ---------- 排序手势与跨层投放 ---------- */
+
+#wbv-root .wbv-sort-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin: 0 0 8px;
+}
+
+#wbv-root .wbv-sort-tools button {
+    border-radius: 999px;
+}
+
+#wbv-sort-hint {
+    color: var(--wbv-ink-2);
+    font-size: 11.5px;
+}
+
+#wbv-root.wbv-sorting [data-book] {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    cursor: grab;
+}
+
+#wbv-root.wbv-sorting .wbv-shelf-row {
+    justify-content: safe center;
+}
+
+#wbv-root.wbv-sorting .wbv-pager button {
+    width: 36px;
+    height: 34px;
+}
+
+#wbv-root .wbv-pager .wbv-sort-hover {
+    background: var(--wbv-a2);
+    border-color: var(--wbv-accent);
+    color: var(--wbv-ink);
+}
+
+#wbv-root .wbv-sort-source {
+    opacity: 0.4;
+}
+
+#wbv-root .wbv-sort-before {
+    outline: 2px solid var(--wbv-accent);
+    box-shadow: -5px 0 var(--wbv-accent);
+}
+
+#wbv-root .wbv-sort-after {
+    outline: 2px solid var(--wbv-accent);
+    box-shadow: 5px 0 var(--wbv-accent);
+}
+
+#wbv-portal > .wbv-sort-ghost {
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    max-width: min(50vw, 240px);
+    padding: 6px 11px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    border: 1px solid var(--wbv-accent);
+    border-radius: 999px;
+    background: var(--wbv-tint);
+    color: var(--wbv-ink);
+    font-size: 12px;
+    pointer-events: none;
+}
+
+#wbv-root [data-role="prompt-error"] {
+    color: var(--warning, #e67f7f);
+    margin: 5px 0 0;
+}
+
+/* 防误关由扩展接管；停用后恢复酒馆原有的固定按钮。 */
+#WorldInfo.wbv-keep-open #WI_panel_pin_div {
+    display: none;
 }
