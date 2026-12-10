@@ -195,9 +195,18 @@ function applyAccent() {
     }
 }
 
-const BOOK_SVG = `![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LWJvb2stbW9kZWwiIHZpZXdCb3g9IjAgMCAxNTAgMjEwIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMTUwIiBoZWlnaHQ9IjIxMCI+CjxyZWN0IHdpZHRoPSIxNTAiIGhlaWdodD0iMjEwIiByeD0iNCIgZmlsbD0iI2ZmZmZmZiIvPgo8cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMjEwIiBmaWxsPSIjMDAwMDAwIiBvcGFjaXR5PSIwLjEzIi8+CjxyZWN0IHg9IjE1IiB5PSIwIiB3aWR0aD0iMyIgaGVpZ2h0PSIyMTAiIGZpbGw9IiMwMDAwMDAiIG9wYWNpdHk9IjAuMjgiLz4KPHJlY3QgeD0iMTMwIiB5PSIwIiB3aWR0aD0iMjAiIGhlaWdodD0iMjEwIiBmaWxsPSIjMDAwMDAwIiBvcGFjaXR5PSIwLjA5Ii8+CjxyZWN0IHg9IjAuNSIgeT0iMC41IiB3aWR0aD0iMTQ5IiBoZWlnaHQ9IjIwOSIgcng9IjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLW9wYWNpdHk9IjAuMzUiLz4KPC9zdmc+)`;
+const BOOK_SVG = `\x3csvg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"\x3e
+\x3crect width="150" height="210" rx="4" fill="#ffffff"/\x3e
+\x3crect width="16" height="210" fill="#000000" opacity="0.13"/\x3e
+\x3crect x="15" y="0" width="3" height="210" fill="#000000" opacity="0.28"/\x3e
+\x3crect x="130" y="0" width="20" height="210" fill="#000000" opacity="0.09"/\x3e
+\x3crect x="0.5" y="0.5" width="149" height="209" rx="4" fill="none" stroke="#000000" stroke-opacity="0.35"/\x3e
+\x3c/svg\x3e`;
 
-const STITCH_SVG = `![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LWJvb2stZGVjb3JhdGlvbiIgdmlld0JveD0iMCAwIDE2MCAyMDAiIHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMTYwIiBoZWlnaHQ9IjIwMCI+CiAgICA8cGF0aCBkPSJNMTIgMHYyMDAgTTAgMjRoMTIgTTAgNzVoMTIgTTAgMTI1aDEyIE0wIDE3NmgxMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWZkZGJhIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogICAgPHBhdGggZD0iTTEyIDI0aC4xIE0xMiA3NWguMSBNMTIgMTI1aC4xIE0xMiAxNzZoLjEiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhjNzE1OSIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+)`;
+const STITCH_SVG = `\x3csvg class="wbv-book-decoration" viewBox="0 0 160 200" preserveAspectRatio="none" aria-hidden="true"\x3e
+    \x3cpath d="M12 0v200 M0 24h12 M0 75h12 M0 125h12 M0 176h12" fill="none" stroke="#efddba" stroke-width="2.5"/\x3e
+    \x3cpath d="M12 24h.1 M12 75h.1 M12 125h.1 M12 176h.1" fill="none" stroke="#8c7159" stroke-width="5" stroke-linecap="round"/\x3e
+\x3c/svg\x3e`;
 
 const BOOK_MODELS = [
     { id: 'classic', name: '经典默认', width: 5, height: 7, description: '原来的玻璃书架书模，保留经典书脊和柔和阴影。', decoration: BOOK_SVG },
@@ -603,7 +612,10 @@ function shellHtml() {
     </div>
 
     <div class="wbv-search">
-        ![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LXNlYXJjaC1pY29uIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMjQiIGhlaWdodD0iMjQiPgogICAgICAgICAgICA8Y2lyY2xlIGN4PSIxMSIgY3k9IjExIiByPSI2LjUiIHN0cm9rZT0iY3VycmVudENvbG9yIiBzdHJva2Utd2lkdGg9IjEuNiIvPgogICAgICAgICAgICA8cGF0aCBkPSJNMTYgMTZsNCA0IiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICAgIDwvc3ZnPg==)
+        \x3csvg class="wbv-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"\x3e
+            \x3ccircle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6"/\x3e
+            \x3cpath d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/\x3e
+        \x3c/svg\x3e
         <input type="search" data-role="shelf-search" placeholder="搜索世界书，快速跳转" autocomplete="off">
         <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
     </div>
