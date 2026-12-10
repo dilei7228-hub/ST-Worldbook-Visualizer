@@ -260,6 +260,7 @@ const state = {
         group: null,
         loading: false,
         openUids: [],
+        drafts: new Map(),
     },
 };
 
@@ -495,8 +496,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         : [];
     state.spines = readJson(KEYS.spines, {});
     state.covers = readJson(KEYS.covers, {});
-    state.groups = readJson(KEYS.groups, {});
-    state.entryGroups = readJson(KEYS.entryGroups, {});
+    state.groups = Object.assign(Object.create(null), readJson(KEYS.groups, {}));
+    state.entryGroups = loadEntryGroups();
 
     root = document.createElement('div');
     root.id = 'wbv-root';
@@ -527,6 +528,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
             refreshBooks();
             return;
         }
+        // 原版在保存过程中也会发事件；新增时等后端复读确认后再更新目录。
+        if (creatingEntries.has(name)) return;
         if (state.selected === name) {
             state.selectedData = data || state.selectedData;
         }
@@ -640,7 +643,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
         <button class="wbv-chip" type="button" data-act="import">导入</button>
         <button class="wbv-chip" type="button" data-act="export">导出</button>
-        <button class="wbv-chip" type="button" data-act="add-group">＋ 添加分组</button>
+        <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
         <button class="wbv-chip" type="button" data-act="view-groups">查看分组</button>
         <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
         <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
@@ -679,12 +682,9 @@ function shellHtml() {
         <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
         <div class="wbv-toc-groups" data-role="toc-groups"></div>
         <div data-role="toc-list"></div>
-        <div class="wbv-page-hint">
-            <span data-role="page-hint">点击条目就地展开编辑，改完点卡片上的「保存」</span>
-            <span style="display:flex;gap:5px;flex:0 0 auto;">
-                <button class="wbv-page-jump" type="button" data-act="new-entry">＋ 新条目</button>
-            </span>
-        </div>
+        <p class="wbv-page-hint">点击条目就地展开编辑，改完点卡片上的「保存」</p>
+        <button class="wbv-page-jump" type="button" data-act="new-entry">＋ 添加新条目</button>
+        <button class="wbv-page-jump" type="button" data-act="manage-entry-groups" aria-haspopup="dialog">管理分组</button>
     </div>
 </div>
 
@@ -718,7 +718,6 @@ function cacheRefs() {
     refs.tocSearch = get('toc-search');
     refs.tocGroups = get('toc-groups');
     refs.tocList = get('toc-list');
-    refs.pageHint = get('page-hint');
     refs.coverFile = get('cover-file');
 }
 
@@ -829,19 +828,60 @@ function bookCoverOptions(name, slice) {
 
 function pruneGroups() {
     const names = new Set(state.books.map((book) => book.name));
+    const next = { __proto__: null, ...state.groups };
     let changed = false;
-    for (const group of Object.keys(state.groups)) {
-        const list = (state.groups[group] || []).filter((name) => names.has(name));
-        if (list.length !== (state.groups[group] || []).length) {
-            changed = true;
-        }
-        if (list.length) state.groups[group] = list;
-        else {
-            delete state.groups[group];
+    for (const [group, members] of Object.entries(state.groups)) {
+        const list = Array.isArray(members) ? members.filter((name) => names.has(name)) : [];
+        if (!Array.isArray(members) || list.length !== members.length) {
+            next[group] = list;
             changed = true;
         }
     }
-    if (changed) writeJson(KEYS.groups, state.groups);
+    // 空分组也是有效分组，只能在「管理分组」里显式删除。
+    if (changed && writeJson(KEYS.groups, next)) state.groups = next;
+}
+
+function loadEntryGroups() {
+    const books = Object.create(null);
+    for (const [name, stored] of Object.entries(readJson(KEYS.entryGroups, {}))) {
+        if (!stored || typeof stored !== 'object') continue;
+        // 兼容旧版 uid → 分组名称；新格式每本书有独立的分组列表和归组关系。
+        const current = Array.isArray(stored.groups) && stored.members && typeof stored.members === 'object';
+        const groups = new Set(current ? stored.groups.filter((group) => typeof group === 'string' && group) : []);
+        const members = Object.create(null);
+        for (const [uid, raw] of Object.entries(current ? stored.members : stored)) {
+            const labels = [...new Set((Array.isArray(raw) ? raw : [raw]).filter((group) => typeof group === 'string' && group))];
+            if (!labels.length) continue;
+            members[uid] = labels;
+            for (const group of labels) groups.add(group);
+        }
+        books[name] = { groups: [...groups], members };
+    }
+    return books;
+}
+
+function entryGroupsOf(name) {
+    return state.entryGroups[name] ?? { groups: [], members: Object.create(null) };
+}
+
+function saveEntryGroups(name, groups, members) {
+    const next = { __proto__: null, ...state.entryGroups, [name]: { groups, members } };
+    if (!writeJson(KEYS.entryGroups, next)) return false;
+    state.entryGroups = next;
+    return true;
+}
+
+function saveBookGroups(next) {
+    if (!writeJson(KEYS.groups, next)) return false;
+    state.groups = next;
+    state.showGroups = true;
+    if (state.activeGroup && !Object.hasOwn(next, state.activeGroup)) {
+        state.activeGroup = null;
+        state.page = 0;
+    }
+    renderGroups();
+    renderShelf();
+    return true;
 }
 
 function renameVisuals(oldName, newName) {
@@ -985,7 +1025,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
 
     if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
 
-    if (state.activeGroup && !state.groups[state.activeGroup]) {
+    if (state.activeGroup && !Object.hasOwn(state.groups, state.activeGroup)) {
         state.activeGroup = null;
     }
 
@@ -1072,7 +1112,7 @@ function renderToolbar() {
 
 function renderGroups() {
     if (!refs.groupStrip) return;
-    const names = Object.keys(state.groups).filter((group) => (state.groups[group] || []).length > 0);
+    const names = Object.keys(state.groups);
     const visible = state.showGroups || Boolean(state.activeGroup);
     refs.groupStrip.classList.toggle('show', visible);
     if (!visible) {
@@ -1089,7 +1129,7 @@ function renderGroups() {
     ];
 
     if (!names.length) {
-        chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，先选中一本书再点「添加分组」</span>');
+        chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，点「管理分组」添加</span>');
     }
 
     refs.groupStrip.innerHTML = chips.join('');
@@ -1212,7 +1252,7 @@ function detailHtml(slice) {
                 ${summary.characters ? `<div>${esc(summary.characters)}</div>` : ''}
                 ${summary.chat ? `<div>${esc(summary.chat)}</div>` : ''}
             </div>` : ''}
-            ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}<button type="button" data-act="untag" data-group="${esc(group)}" title="从分组移除">×</button></span>`).join('')}</div>` : ''}
+            ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}</span>`).join('')}</div>` : ''}
             <div class="wbv-detail-actions">
                 <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
                 <button class="wbv-btn" type="button" data-act="book-color" aria-haspopup="dialog">书本配色</button>
@@ -1451,8 +1491,8 @@ function entryTitle(entry) {
 function renderTocGroups() {
     if (!refs.tocGroups) return;
     const name = state.reader.name;
-    const map = state.entryGroups[name] || {};
-    const groups = [...new Set(Object.values(map).filter(Boolean))];
+    const { groups } = entryGroupsOf(name);
+    if (state.reader.group && !groups.includes(state.reader.group)) state.reader.group = null;
     const chips = [
         `<button class="wbv-toc-group ${state.reader.group ? '' : 'active'}" type="button" data-act="toc-group" data-group="">全部</button>`,
         ...groups.map((group) => `<button class="wbv-toc-group ${state.reader.group === group ? 'active' : ''}" type="button" data-act="toc-group" data-group="${esc(group)}">${esc(group)}</button>`),
@@ -1462,7 +1502,7 @@ function renderTocGroups() {
 
 function renderTocList() {
     if (!refs.tocList) return;
-    const dirtySnapshots = snapshotDirtyEditors();
+    snapshotDirtyEditors();
     const name = state.reader.name;
     const data = state.reader.data;
     if (!name) {
@@ -1474,14 +1514,14 @@ function renderTocList() {
         return;
     }
     if (!data || !data.entries) {
-        refs.tocList.innerHTML = '<div class="wbv-reader-empty">这本书还没有条目。点下方「新条目」开始写第一页。</div>';
+        refs.tocList.innerHTML = '<div class="wbv-reader-empty">这本书还没有条目。点下方「添加新条目」开始写第一页。</div>';
         if (refs.tocCount) refs.tocCount.textContent = '';
         return;
     }
 
     const query = state.reader.query.trim().toLowerCase();
     const groupFilter = state.reader.group;
-    const groupMap = state.entryGroups[name] || {};
+    const groupMap = entryGroupsOf(name).members;
 
     const entries = Object.values(data.entries)
         .filter((entry) => entry && typeof entry === 'object')
@@ -1498,7 +1538,7 @@ function renderTocList() {
             raw: entry,
         }))
         .filter((entry) => {
-            if (groupFilter && (groupMap[entry.uid] || '') !== groupFilter) return false;
+            if (groupFilter && !groupMap[entry.uid]?.includes(groupFilter)) return false;
             if (!query) return true;
             const haystack = [entry.comment, entry.key.join(' '), entry.keysecondary.join(' '), entry.content].join(' ').toLowerCase();
             return haystack.includes(query);
@@ -1513,7 +1553,7 @@ function renderTocList() {
     }
 
     if (!entries.length) {
-        refs.tocList.innerHTML = `<div class="wbv-reader-empty">${query ? '没有找到匹配的条目' : '这个分组还没有条目'}</div>`;
+        refs.tocList.innerHTML = `<div class="wbv-reader-empty">${query ? '没有找到匹配的条目' : groupFilter ? '这个分组还没有条目' : '这本书还没有条目'}</div>`;
         return;
     }
 
@@ -1523,7 +1563,7 @@ function renderTocList() {
         return `<details class="wbv-toc-section" ${open ? 'open' : ''}>
             <summary>${title} <b>${list.length}</b><span class="wbv-toc-hint">${hint}</span></summary>
             ${list.map((entry) => tocRowHtml(entry, groupMap)
-                + (openUids.includes(entry.uid) ? entryEditorHtml(entry.raw) : '')).join('')}
+                + (openUids.includes(String(entry.uid)) ? entryEditorHtml(entry.raw) : '')).join('')}
         </details>`;
     };
 
@@ -1532,7 +1572,7 @@ function renderTocList() {
         section('未开启', disabled, '点右侧开关可启用', true),
     ].join('');
 
-    restoreDirtyEditors(dirtySnapshots);
+    restoreDirtyEditors();
 }
 
 /**
@@ -1540,11 +1580,9 @@ function renderTocList() {
  * 否则任何一次 renderTocList（搜索、开关、刷新）都会吞掉用户没保存的输入。
  */
 function snapshotDirtyEditors() {
-    const snapshots = [];
-    root?.querySelectorAll('.wbv-entry-editor.is-dirty').forEach((card) => {
-        snapshots.push({ uid: card.dataset.uid, patch: collectEntryPatch(card) });
+    refs.tocList?.querySelectorAll('.wbv-entry-editor.is-dirty').forEach((card) => {
+        state.reader.drafts.set(card.dataset.uid, collectEntryPatch(card));
     });
-    return snapshots;
 }
 
 function applyPatchToCard(card, patch) {
@@ -1588,9 +1626,9 @@ function attrSel(value) {
     return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
-function restoreDirtyEditors(snapshots) {
+function restoreDirtyEditors() {
     if (!refs.tocList) return;
-    for (const { uid, patch } of snapshots) {
+    for (const [uid, patch] of state.reader.drafts) {
         const card = refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`);
         if (card) applyPatchToCard(card, patch);
     }
@@ -1598,10 +1636,11 @@ function restoreDirtyEditors(snapshots) {
 
 function tocRowHtml(entry, groupMap) {
     const off = entry.disable ? 'is-off' : '';
-    const opened = state.reader.openUids.includes(entry.uid);
+    const opened = state.reader.openUids.includes(String(entry.uid));
     const title = entryTitle(entry);
     const keys = entry.key.slice(0, 4).map((key) => `#${key}`).join('  ');
-    const group = groupMap[entry.uid] || '';
+    const groups = groupMap[entry.uid] || [];
+    const groupLabel = groups.length > 1 ? `分组 · ${groups.length}` : groups[0] || '分组';
     const badge = entry.constant ? '<span class="wbv-toc-badge constant">常驻</span>' : '<span class="wbv-toc-badge">关键词</span>';
     return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
         <span class="wbv-toc-main">
@@ -1612,8 +1651,8 @@ function tocRowHtml(entry, groupMap) {
             </span>
         </span>
         ${badge}
-        <button class="wbv-toc-tag ${group ? 'has-tag' : ''}" type="button" data-act="entry-group" data-uid="${esc(entry.uid)}" title="设置条目分组">${esc(group || '分组')}</button>
         <button class="wbv-toc-switch" type="button" data-act="toggle-entry" data-uid="${esc(entry.uid)}" title="${entry.disable ? '启用条目' : '关闭条目'}" aria-label="切换条目"></button>
+        <button class="wbv-toc-tag ${groups.length ? 'has-tag' : ''}" type="button" data-act="entry-group" data-uid="${esc(entry.uid)}" aria-haspopup="dialog" aria-label="选择条目分组" title="${esc(groups.length ? groups.join('、') : '选择条目分组')}">${esc(groupLabel)}</button>
     </div>`;
 }
 
@@ -1939,30 +1978,10 @@ async function handleAction(action, el) {
             if (!state.selected) return toast('先选一本书');
             await adapter.exportBook?.(state.selected);
             return;
-        case 'add-group': {
-            if (!state.selected) return toast('先选一本书');
-            const name = await promptDialog({
-                title: '添加到分组',
-                text: `把「${state.selected}」放进哪个分组？输入新名字也可以。`,
-                placeholder: '例如：主世界 / 跑团 / 设定集',
-                confirm: '保存',
-            });
-            if (!name) return;
-            const trimmed = name.trim();
-            if (!trimmed) return;
-            if (!Array.isArray(state.groups[trimmed])) state.groups[trimmed] = [];
-            if (!state.groups[trimmed].includes(state.selected)) {
-                state.groups[trimmed].push(state.selected);
-            }
-            if (!writeJson(KEYS.groups, state.groups)) {
-                toast('分组保存失败，浏览器存储可能已满');
-            }
-            state.showGroups = true;
-            renderGroups();
-            renderShelf();
-            toast(`已加入分组「${trimmed}」`);
+        case 'manage-book-groups':
+            stopSortDrag();
+            openGroupManager('book', state.selected);
             return;
-        }
         case 'view-groups':
             stopSortDrag();
             state.showGroups = !state.showGroups;
@@ -1977,16 +1996,6 @@ async function handleAction(action, el) {
             renderGroups();
             renderShelf();
             return;
-        case 'untag': {
-            if (!state.selected || !group) return;
-            state.groups[group] = (state.groups[group] || []).filter((name) => name !== state.selected);
-            if (!state.groups[group].length) delete state.groups[group];
-            writeJson(KEYS.groups, state.groups);
-            if (state.activeGroup && !state.groups[state.activeGroup]) state.activeGroup = null;
-            renderGroups();
-            renderShelf();
-            return;
-        }
         case 'read':
             if (!state.selected) return;
             await enterReader(state.selected);
@@ -2000,9 +2009,9 @@ async function handleAction(action, el) {
         case 'toggle-editor': {
             if (uid === undefined) return;
             const list = state.reader.openUids;
-            const index = list.indexOf(Number(uid));
+            const index = list.indexOf(uid);
             if (index >= 0) list.splice(index, 1);
-            else list.push(Number(uid));
+            else list.push(uid);
             renderTocList();
             if (index < 0) {
                 root.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)
@@ -2019,55 +2028,20 @@ async function handleAction(action, el) {
         case 'toggle-entry':
             await toggleEntry(uid);
             return;
-        case 'entry-group': {
-            const name = state.reader.name;
-            if (!name) return;
-            const current = state.entryGroups[name]?.[uid] || '';
-            const value = await promptDialog({
-                title: '条目分组',
-                text: '给这个条目加一个分组标签，留空则移出分组。',
-                placeholder: '例如：主线 / 人物 / 事件',
-                value: current,
-                confirm: '保存',
-            });
-            if (value === null) return;
-            if (!state.entryGroups[name]) state.entryGroups[name] = {};
-            const trimmed = value.trim();
-            if (trimmed) state.entryGroups[name][uid] = trimmed;
-            else delete state.entryGroups[name][uid];
-            writeJson(KEYS.entryGroups, state.entryGroups);
-            renderTocGroups();
-            renderTocList();
+        case 'entry-group':
+            if (state.reader.name && state.reader.data?.entries?.[uid]) openEntryGroupPicker(state.reader.name, uid);
             return;
-        }
+        case 'manage-entry-groups':
+            if (state.reader.name) openGroupManager('entry', state.reader.name);
+            return;
         case 'toc-group':
             state.reader.group = group || null;
             renderTocGroups();
             renderTocList();
             return;
-        case 'new-entry': {
-            if (!state.reader.name) return;
-            const data = await adapter.newEntry?.(state.reader.name);
-            if (data?.entries) {
-                state.reader.data = data;
-                state.selectedData = data;
-                // 自动展开刚建好的那条，直接开始写
-                const newest = Object.values(data.entries)
-                    .filter((entry) => entry && typeof entry === 'object')
-                    .sort((a, b) => Number(b.uid) - Number(a.uid))[0];
-                if (newest && !state.reader.openUids.includes(Number(newest.uid))) {
-                    state.reader.openUids.push(Number(newest.uid));
-                }
-                state.reader.loading = false;
-                renderReader();
-                root.querySelector(`.wbv-entry-editor[data-uid="${attrSel(newest?.uid ?? '')}"]`)
-                    ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-                toast('已新建条目，写完点「保存」');
-            } else {
-                await refreshReader({ silent: true });
-            }
+        case 'new-entry':
+            await createReaderEntry(el);
             return;
-        }
         case 'book-color': {
             const name = state.selected;
             if (!name) return;
@@ -2141,6 +2115,61 @@ async function toggleGlobal() {
 /* 阅读                                                                */
 /* ------------------------------------------------------------------ */
 
+const creatingEntries = new Set();
+
+async function createReaderEntry(button) {
+    const name = state.reader.name;
+    const mountedRoot = root;
+    if (!name || state.reader.loading || creatingEntries.has(name)) return;
+    creatingEntries.add(name);
+    button.disabled = true;
+    try {
+        const result = await adapter.newEntry?.(name);
+        if (root !== mountedRoot) return;
+        if (!result?.data?.entries || result.uid == null || !Object.hasOwn(result.data.entries, result.uid)) {
+            throw new Error('没有收到新增条目');
+        }
+        if (state.selected === name) state.selectedData = result.data;
+        if (state.reader.name !== name) {
+            renderShelf();
+            return;
+        }
+        const uid = String(result.uid);
+        state.reader.data = result.data;
+        // 从搜索/分组页新增时，新条目还没有归组，也不一定匹配搜索。
+        state.reader.group = null;
+        state.reader.query = '';
+        if (refs.tocSearch) refs.tocSearch.value = '';
+        if (!state.reader.openUids.includes(uid)) state.reader.openUids.push(uid);
+        renderReader();
+        renderShelf();
+        refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)
+            ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        toast('已新建条目，写完点「保存」');
+    } catch (error) {
+        console.error('[WBV] 新建条目失败', error);
+        if (root !== mountedRoot) return;
+        // 原版可能在持久化确认前发过事件，失败时重新读取，移除只在缓存里的条目。
+        if (state.reader.name === name) {
+            try {
+                const data = await adapter.openBook(name);
+                if (data && root === mountedRoot && state.reader.name === name) {
+                    state.reader.data = data;
+                    if (state.selected === name) state.selectedData = data;
+                    renderReader();
+                    renderShelf();
+                }
+            } catch (readError) {
+                console.warn('[WBV] 新建失败后无法重新读取世界书', readError);
+            }
+        }
+        if (root === mountedRoot) toast('未能确认新条目已保存，请刷新目录后重试');
+    } finally {
+        creatingEntries.delete(name);
+        button.disabled = false;
+    }
+}
+
 async function enterReader(name) {
     if (!name) return;
     state.selected = name;
@@ -2149,6 +2178,8 @@ async function enterReader(name) {
     state.reader.query = '';
     state.reader.group = null;
     state.reader.openUids = [];
+    state.reader.drafts.clear();
+    if (refs.tocList) refs.tocList.replaceChildren();
     state.reader.loading = true;
     state.reader.data = null;
     if (refs.tocSearch) refs.tocSearch.value = '';
@@ -2173,6 +2204,8 @@ function exitReader() {
     state.reader.name = null;
     state.reader.data = null;
     state.reader.openUids = [];
+    state.reader.drafts.clear();
+    if (refs.tocList) refs.tocList.replaceChildren();
     scope?.classList.remove('wbv-reading');
     renderTop();
     renderShelf();
@@ -2212,7 +2245,9 @@ async function saveEntryFromCard(uid, el) {
         }
         state.reader.data = data;
         state.selectedData = data;
-        card.classList.remove('is-dirty');
+        state.reader.drafts.delete(uid);
+        const current = refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`);
+        current?.classList.remove('is-dirty');
         renderTocList();
         renderReaderHead();
         renderShelf();
@@ -2236,15 +2271,23 @@ async function deleteEntryFromCard(uid) {
     if (!ok) return;
     try {
         const data = await adapter.deleteEntry?.(name, uid);
-        if (data) {
-            state.reader.data = data;
-            state.selectedData = data;
+        if (!data || Object.hasOwn(data.entries || {}, uid)) return toast('删除失败，条目未移除');
+        state.reader.data = data;
+        state.selectedData = data;
+        const { groups, members } = entryGroupsOf(name);
+        let groupsSaved = true;
+        if (Object.hasOwn(members, uid)) {
+            const next = { __proto__: null, ...members };
+            delete next[uid];
+            groupsSaved = saveEntryGroups(name, groups, next);
         }
-        state.reader.openUids = state.reader.openUids.filter((id) => id !== Number(uid));
+        state.reader.openUids = state.reader.openUids.filter((id) => id !== uid);
+        refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)?.classList.remove('is-dirty');
+        state.reader.drafts.delete(uid);
         renderTocList();
         renderReaderHead();
         renderShelf();
-        toast('条目已删除');
+        toast(groupsSaved ? '条目已删除' : '条目已删除，但本地分组未能更新');
     } catch (error) {
         console.error('[WBV] 删除条目失败', error);
         toast('删除失败，请重试');
@@ -2923,6 +2966,200 @@ async function editBookColor(name, trigger) {
     else if (state.selected === name) root?.querySelector('[data-act="book-color"]')?.focus();
 }
 
+function groupChoiceHtml(group, active) {
+    return `<button type="button" class="wbv-choice-chip" data-group-choice="${esc(group)}" aria-pressed="${active}">${esc(group)}</button>`;
+}
+
+function openGroupManager(kind, target) {
+    const isBook = kind === 'book';
+    const { body, close } = openModal(`
+        <h3>管理分组</h3>
+        <p>${isBook ? '书架分组' : `${esc(target)} · 条目分组`}。新分组不会自动加入任何内容。</p>
+        <section class="wbv-group-pane">
+            <h4>添加或删除分组</h4>
+            <form class="wbv-group-form">
+                <input type="text" aria-label="新分组名称" placeholder="输入新分组名称" autocomplete="off" required>
+                <button type="submit" class="wbv-choice-chip">新建分组</button>
+            </form>
+            <div class="wbv-choice-strip" data-role="group-admin-list" aria-label="可管理的分组"></div>
+            <div class="wbv-group-confirm" data-role="group-confirm" hidden>
+                <p data-role="group-confirm-text"></p>
+                <div class="wbv-modal-actions">
+                    <button type="button" data-role="group-cancel-delete">取消</button>
+                    <button type="button" class="primary is-danger" data-role="group-confirm-delete">删除分组</button>
+                </div>
+            </div>
+        </section>
+        ${isBook ? `<section class="wbv-group-pane">
+            <h4>为当前世界书选组</h4>
+            <p>${target ? `当前选中：${esc(target)}。点亮即加入，再点一次即移出；可以多选。` : '请先选中一本世界书，再为它选组。'}</p>
+            <div class="wbv-choice-strip" data-role="book-group-choices" aria-label="当前世界书的分组"></div>
+        </section>` : '<p>给条目选组时，请点击该条目开关右侧的「分组」。</p>'}
+        <p class="wbv-group-error" data-role="group-error" role="alert" hidden></p>
+        <div class="wbv-modal-actions"><button type="button" class="primary" data-role="group-done">完成</button></div>
+    `, 'wbv-group-modal');
+    const get = (role) => body.querySelector(`[data-role="${role}"]`);
+    const form = body.querySelector('form');
+    const input = form.querySelector('input');
+    const admin = get('group-admin-list');
+    const choices = get('book-group-choices');
+    const confirmation = get('group-confirm');
+    const confirmDelete = get('group-confirm-delete');
+    const error = get('group-error');
+    let pending = null;
+    const names = () => isBook ? Object.keys(state.groups) : entryGroupsOf(target).groups;
+    const showError = (message = '') => {
+        error.textContent = message;
+        error.hidden = !message;
+    };
+    const setPending = (group) => {
+        pending = group;
+        confirmation.hidden = group === null;
+        if (group !== null) {
+            get('group-confirm-text').textContent = `确定删除「${group}」？只删除分组和归组关系，不删除任何${isBook ? '世界书' : '条目'}。`;
+            get('group-cancel-delete').focus();
+        }
+    };
+    const focusAdmin = (group) => {
+        ([...admin.querySelectorAll('[data-delete-group]')].find((chip) => chip.dataset.deleteGroup === group) || input).focus();
+    };
+    const draw = () => {
+        const groups = names();
+        const adminScroll = admin.scrollLeft;
+        const choiceScroll = choices?.scrollLeft ?? 0;
+        admin.innerHTML = groups.map((group) => `<span class="wbv-group-admin-chip">
+            <span>${esc(group)}</span><button type="button" data-delete-group="${esc(group)}" aria-label="删除分组：${esc(group)}" title="删除分组">×</button>
+        </span>`).join('') || '<p>还没有分组。</p>';
+        admin.scrollLeft = adminScroll;
+        if (choices && target) {
+            choices.innerHTML = groups.map((group) => groupChoiceHtml(group, state.groups[group].includes(target))).join('')
+                || '<p>请先在上方新建分组。</p>';
+            choices.scrollLeft = choiceScroll;
+        }
+    };
+    const writeEntryGroups = (groups, members) => {
+        if (!saveEntryGroups(target, groups, members)) return false;
+        renderTocGroups();
+        renderTocList();
+        return true;
+    };
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        showError();
+        const group = input.value.trim();
+        if (!group || names().includes(group)) {
+            showError(group ? '已有同名分组。' : '请输入分组名称。');
+            input.focus();
+            return;
+        }
+        const saved = isBook ? saveBookGroups({ __proto__: null, ...state.groups, [group]: [] })
+            : writeEntryGroups([...names(), group], entryGroupsOf(target).members);
+        if (!saved) return showError('未能保存分组，请检查浏览器存储后重试。');
+        input.value = '';
+        setPending(null);
+        draw();
+        admin.scrollLeft = admin.scrollWidth;
+        if (choices) choices.scrollLeft = choices.scrollWidth;
+        input.focus();
+    });
+    admin.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-delete-group]');
+        if (button) {
+            showError();
+            setPending(button.dataset.deleteGroup);
+        }
+    });
+    get('group-cancel-delete').addEventListener('click', () => {
+        const group = pending;
+        setPending(null);
+        focusAdmin(group);
+    });
+    confirmDelete.addEventListener('click', () => {
+        if (pending === null) return;
+        showError();
+        let saved;
+        if (isBook) {
+            const next = { __proto__: null, ...state.groups };
+            delete next[pending];
+            saved = saveBookGroups(next);
+        } else {
+            const { groups, members } = entryGroupsOf(target);
+            const next = Object.create(null);
+            for (const [uid, labels] of Object.entries(members)) {
+                const remaining = labels.filter((label) => label !== pending);
+                if (remaining.length) next[uid] = remaining;
+            }
+            saved = writeEntryGroups(groups.filter((label) => label !== pending), next);
+        }
+        if (!saved) return showError('未能删除分组，请检查浏览器存储后重试。');
+        setPending(null);
+        draw();
+        input.focus();
+    });
+    choices?.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-group-choice]');
+        if (!button || !target) return;
+        showError();
+        if (!state.books.some((book) => book.name === target)) return showError('当前世界书已不存在。');
+        const group = button.dataset.groupChoice;
+        const members = state.groups[group];
+        if (!members) return;
+        const active = members.includes(target);
+        const next = { __proto__: null, ...state.groups, [group]: active ? members.filter((name) => name !== target) : [...members, target] };
+        if (!saveBookGroups(next)) return showError('未能保存归组，请检查浏览器存储后重试。');
+        button.setAttribute('aria-pressed', String(!active));
+    });
+    get('group-done').addEventListener('click', close);
+    draw();
+    input.focus({ preventScroll: true });
+}
+
+function openEntryGroupPicker(name, uid) {
+    const { groups, members } = entryGroupsOf(name);
+    const current = new Set(members[uid] || []);
+    const { body, close, onDismiss } = openModal(`
+        <h3>选择条目分组</h3>
+        <p>点亮即加入，再点一次即移出；可以多选。</p>
+        <div class="wbv-choice-strip" aria-label="条目分组">
+            ${groups.map((group) => groupChoiceHtml(group, current.has(group))).join('') || '<p>还没有分组，请在目录下方点「管理分组」新建。</p>'}
+        </div>
+        <p class="wbv-group-error" role="alert" hidden></p>
+        <div class="wbv-modal-actions"><button type="button" class="primary" data-role="group-done">完成</button></div>
+    `, 'wbv-group-modal');
+    const error = body.querySelector('[role="alert"]');
+    let changed = false;
+    const finish = () => {
+        close();
+        if (!changed || state.reader.name !== name) return;
+        renderTocList();
+        const rowButton = refs.tocList?.querySelector(`[data-act="entry-group"][data-uid="${attrSel(uid)}"]`);
+        (rowButton || refs.tocGroups?.querySelector('button.active'))?.focus({ preventScroll: true });
+    };
+    body.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-group-choice]');
+        if (!button) return;
+        const groups = entryGroupsOf(name);
+        const group = button.dataset.groupChoice;
+        if (!groups.groups.includes(group) || !state.reader.data?.entries?.[uid]) return;
+        const next = new Set(groups.members[uid] || []);
+        if (next.has(group)) next.delete(group);
+        else next.add(group);
+        const map = { __proto__: null, ...groups.members };
+        if (next.size) map[uid] = [...next];
+        else delete map[uid];
+        if (!saveEntryGroups(name, groups.groups, map)) {
+            error.textContent = '未能保存归组，请检查浏览器存储后重试。';
+            error.hidden = false;
+            return;
+        }
+        changed = true;
+        error.hidden = true;
+        button.setAttribute('aria-pressed', String(next.has(group)));
+    });
+    body.querySelector('[data-role="group-done"]').addEventListener('click', finish);
+    onDismiss(finish);
+}
+
 function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定', validate }) {
     const { body, close, onDismiss } = openModal(`
         <form>
@@ -3313,10 +3550,38 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         },
 
         async newEntry(name) {
-            await waitForEditor(name);
-            document.getElementById('world_popup_new')?.click();
-            await sleep(260);
-            return await worldInfo.loadWorldInfo(name);
+            const current = await worldInfo.loadWorldInfo(name);
+            if (!current || (current.entries != null && (typeof current.entries !== 'object' || Array.isArray(current.entries)))) {
+                throw new Error('无法读取世界书条目');
+            }
+            // 使用原版 API 的默认字段和 UID 规则，不依赖隐藏的 DOM 按钮或延时。
+            const data = structuredClone(current);
+            data.entries ??= {};
+            const before = new Set(Object.keys(data.entries));
+            const entry = worldInfo.createWorldInfoEntry(name, data);
+            const uid = entry?.uid;
+            if (uid == null || before.has(String(uid)) || !Object.hasOwn(data.entries, uid)) {
+                throw new Error('原版未返回新的条目 UID');
+            }
+            let saved;
+            try {
+                await worldInfo.saveWorldInfo(name, data, true);
+                // saveWorldInfo 先更新缓存，不能把缓存命中当成后端保存成功。
+                worldInfo.worldInfoCache?.delete(name);
+                saved = await worldInfo.loadWorldInfo(name);
+                if (!saved?.entries?.[uid]) throw new Error('重新读取时未找到新条目');
+            } catch (error) {
+                worldInfo.worldInfoCache?.delete(name);
+                throw error;
+            }
+            if (editorSelect()?.value === String(worldNames().indexOf(name))) {
+                try {
+                    await worldInfo.showWorldEditor(name);
+                } catch (error) {
+                    console.warn('[WBV] 新条目已保存，原版目录刷新失败', error);
+                }
+            }
+            return { data: saved, uid: String(uid) };
         },
 
         onBooksChanged(callback) {
