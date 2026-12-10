@@ -634,10 +634,10 @@
     left: 50%;
 }
 
-/* 网格的灯贴在书封左侧边缘，不占用封面或标题的布局空间。 */
+/* 网格灯位于书封左上角内侧，视觉上与书籍保持为一体。 */
 #wbv-root .wbv-grid-side-dot {
-    top: 8px;
-    left: 1px;
+    top: 9px;
+    left: 9px;
 }
 
 #wbv-root .wbv-side-dot.on {
