@@ -1881,11 +1881,17 @@
     border-color: color-mix(in srgb, #e26d6d 45%, transparent);
 }
 
-/* 弹窗里的危险确认按钮（删除条目） */
+/* 危险确认按钮：跟随主题文字亮度，浅色和深色主题都保持清晰可读。 */
 .wbv-modal .wbv-modal-actions .is-danger {
-    background: color-mix(in srgb, #d64545 30%, transparent);
-    border-color: color-mix(in srgb, #d64545 65%, transparent);
-    color: #f6c1c1;
+    background: color-mix(in srgb, #d64545 18%, var(--wbv-tint));
+    border-color: color-mix(in srgb, #d64545 68%, var(--wbv-tint));
+    color: var(--wbv-ink);
+    font-weight: 700;
+}
+
+.wbv-modal .wbv-modal-actions .is-danger:hover {
+    background: color-mix(in srgb, #d64545 26%, var(--wbv-tint));
+    border-color: #d64545;
 }
 
 /* ---------- 弹窗、提示和拖动预览层 ---------- */
