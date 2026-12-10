@@ -684,11 +684,12 @@ function shellHtml() {
         <span class="wbv-shelf-label" data-role="shelf-label">书架</span>
         <div class="wbv-pager" role="group" aria-label="书架翻层">
             <button class="wbv-page-arrow" type="button" data-act="page-prev" aria-label="上一层" disabled>‹</button>
+            <span class="wbv-page-prefix" data-role="page-prefix" aria-hidden="true">第</span>
             <input type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" data-role="page-number" value="1" aria-label="层码" aria-describedby="wbv-page-hint" maxlength="12">
-            <span class="wbv-page-count" data-role="page-count" aria-label="共 1 层">/ 1</span>
+            <span class="wbv-page-count" data-role="page-count" aria-label="共 1 层">/ 1 层</span>
             <button class="wbv-page-go" type="button" data-act="page-jump">跳转</button>
             <button class="wbv-page-arrow" type="button" data-act="page-next" aria-label="下一层" disabled>›</button>
-            <small id="wbv-page-hint">可以输入层码跳转</small>
+            <small id="wbv-page-hint">输入层码跳转</small>
         </div>
     </div>
 
@@ -1332,7 +1333,7 @@ function renderShelf() {
         refs.pageNumber.value = page;
     }
     refs.pageNumber.defaultValue = page;
-    refs.pageCount.textContent = `/ ${pages}`;
+    refs.pageCount.textContent = `/ ${pages} 层`;
     refs.pageCount.setAttribute('aria-label', `共 ${pages} 层`);
     const slice = list.slice(state.page * per, state.page * per + per);
     state.lastSlice = slice;
@@ -1345,9 +1346,7 @@ function renderShelf() {
         } else if (state.activeGroup) {
             refs.shelfLabel.textContent = `分组 · ${state.activeGroup} · ${list.length} 本`;
         } else {
-            refs.shelfLabel.textContent = state.mode === 'grid'
-                ? `封面书架 · 第 ${state.page + 1} / ${pages} 层`
-                : `书架 · 第 ${state.page + 1} / ${pages} 层`;
+            refs.shelfLabel.textContent = state.mode === 'grid' ? '封面书架' : '书架';
         }
     }
 
