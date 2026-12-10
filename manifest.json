@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "cc01162_10632早睡达人",
-    "version": "1.6.1",
+    "version": "1.6.2",
     "homePage": "",
     "hooks": {
         "activate": "init",
