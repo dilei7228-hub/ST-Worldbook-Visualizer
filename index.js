@@ -1640,7 +1640,8 @@ function tocRowHtml(entry, groupMap) {
     const title = entryTitle(entry);
     const keys = entry.key.slice(0, 4).map((key) => `#${key}`).join('  ');
     const groups = groupMap[entry.uid] || [];
-    const groupLabel = groups.length > 1 ? `分组 · ${groups.length}` : groups[0] || '分组';
+    // 条目归属多个组时也只显示统一按钮文案，具体归属在点开分组选择器后查看。
+    const groupLabel = '分组';
     const badge = entry.constant ? '<span class="wbv-toc-badge constant">常驻</span>' : '<span class="wbv-toc-badge">关键词</span>';
     return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
         <span class="wbv-toc-main">
