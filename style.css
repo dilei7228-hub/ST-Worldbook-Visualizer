@@ -432,7 +432,7 @@
 #wbv-root .wbv-pager {
     flex: 0 0 auto;
     display: grid;
-    grid-template-columns: auto auto auto auto auto;
+    grid-template-columns: auto auto auto auto auto auto;
     align-items: center;
     gap: 3px 4px;
     margin-left: auto;
@@ -472,6 +472,7 @@
     font-size: 12px;
 }
 
+#wbv-root .wbv-page-prefix,
 #wbv-root .wbv-page-count,
 #wbv-root #wbv-page-hint {
     font-size: 10.5px;
