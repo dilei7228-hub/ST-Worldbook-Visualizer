@@ -1,12 +1,12 @@
 {
-    "display_name": "泪滴的世界书架",
+    "display_name": "世界书架",
     "loading_order": 120,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "MonkeyCode",
-    "version": "1.6.0",
+    "author": "Discord cc01162_10632（早睡达人）”
+    "version": "1.6.1",
     "homePage": "",
     "hooks": {
         "activate": "init",
