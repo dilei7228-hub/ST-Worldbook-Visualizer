@@ -263,6 +263,8 @@ const state = {
         query: '',
         group: null,
         loading: false,
+        batchMode: false,
+        batchUids: new Set(),
         openUids: [],
         advancedUids: new Set(),
         drafts: new Map(),
@@ -536,8 +538,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
             refreshBooks();
             return;
         }
-        // 原版在保存过程中也会发事件；新增时等后端复读确认后再更新目录。
-        if (creatingEntries.has(name)) return;
+        // 新增、策略切换和批量更改先确认落盘，再更新可视化目录。
+        if (creatingEntries.has(name) || readerChanges.has(name)) return;
         if (state.selected === name) {
             state.selectedData = data || state.selectedData;
         }
@@ -683,13 +685,25 @@ function shellHtml() {
         </div>
         <button class="wbv-reader-refresh" type="button" data-act="reader-refresh" title="刷新目录">↻</button>
     </div>
-    <div class="wbv-openbook">
+    <div class="wbv-openbook" data-role="openbook">
         <div class="wbv-toc-head">
             <span class="wbv-toc-title">目录</span>
-            <span class="wbv-toc-count" data-role="toc-count"></span>
+            <button class="wbv-batch-toggle" type="button" data-role="batch-toggle" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools" disabled>批量更改</button>
         </div>
         <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
         <div class="wbv-toc-groups" data-role="toc-groups"></div>
+        <div id="wbv-batch-tools" class="wbv-batch-tools" data-role="batch-tools" hidden>
+            <div class="wbv-batch-selection">
+                <label><input type="checkbox" data-role="batch-all"> 全选当前结果</label>
+                <span data-role="batch-count" aria-live="polite"></span>
+            </div>
+            <div class="wbv-batch-actions" aria-label="批量操作" role="group">
+                <button type="button" data-act="batch-apply" data-change="enable">启用</button>
+                <button type="button" data-act="batch-apply" data-change="disable">禁用</button>
+                <button type="button" data-act="batch-apply" data-change="blue">🔵 设为蓝灯</button>
+                <button type="button" data-act="batch-apply" data-change="green">🟢 设为绿灯</button>
+            </div>
+        </div>
         <div data-role="toc-list"></div>
         <p class="wbv-page-hint">点击条目就地展开编辑，改完点卡片上的「保存」</p>
         <button class="wbv-page-jump" type="button" data-act="new-entry">＋ 添加新条目</button>
@@ -724,7 +738,12 @@ function cacheRefs() {
     refs.readerName = get('reader-name');
     refs.readerTitle = get('reader-title');
     refs.readerMeta = get('reader-meta');
-    refs.tocCount = get('toc-count');
+    refs.openbook = get('openbook');
+    refs.batchToggle = get('batch-toggle');
+    refs.batchTools = get('batch-tools');
+    refs.batchAll = get('batch-all');
+    refs.batchCount = get('batch-count');
+    refs.batchActions = refs.batchTools.querySelectorAll('[data-act="batch-apply"]');
     refs.tocSearch = get('toc-search');
     refs.tocGroups = get('toc-groups');
     refs.tocList = get('toc-list');
@@ -1151,6 +1170,7 @@ async function selectBook(name, { keepReader = false } = {}) {
     state.page = pageOfBook(name);
     if (state.reader.open && !keepReader) {
         state.reader.open = false;
+        resetBatchMode();
         scope?.classList.remove('wbv-reading');
     }
     renderTop();
@@ -1613,15 +1633,17 @@ function renderTocList() {
     const data = state.reader.data;
     if (!name) {
         refs.tocList.innerHTML = '<div class="wbv-reader-empty">还没有选择书籍</div>';
+        updateBatchControls(0);
         return;
     }
     if (state.reader.loading) {
         refs.tocList.innerHTML = '<div class="wbv-reader-empty">正在翻页...</div>';
+        updateBatchControls(0);
         return;
     }
     if (!data || !data.entries) {
         refs.tocList.innerHTML = '<div class="wbv-reader-empty">这本书还没有条目。点下方「添加新条目」开始写第一页。</div>';
-        if (refs.tocCount) refs.tocCount.textContent = '';
+        updateBatchControls(0);
         return;
     }
 
@@ -1638,6 +1660,7 @@ function renderTocList() {
             keysecondary: Array.isArray(entry.keysecondary) ? entry.keysecondary : [],
             content: entry.content || '',
             constant: Boolean(entry.constant),
+            vectorized: Boolean(entry.vectorized),
             disable: Boolean(entry.disable),
             order: Number(entry.order || 0),
             displayIndex: Number(entry.displayIndex ?? entry.uid ?? 0),
@@ -1654,16 +1677,21 @@ function renderTocList() {
     const enabled = entries.filter((entry) => !entry.disable);
     const disabled = entries.filter((entry) => entry.disable);
 
-    if (refs.tocCount) {
-        refs.tocCount.textContent = `${enabled.length} 已开启 / ${disabled.length} 未开启`;
+    if (state.reader.batchMode) {
+        // 搜索或分组变化后，不再对筛选结果之外的条目执行批量操作。
+        const visibleUids = new Set(entries.map((entry) => String(entry.uid)));
+        for (const uid of state.reader.batchUids) {
+            if (!visibleUids.has(uid)) state.reader.batchUids.delete(uid);
+        }
     }
+    updateBatchControls(entries.length);
 
     if (!entries.length) {
         refs.tocList.innerHTML = `<div class="wbv-reader-empty">${query ? '没有找到匹配的条目' : groupFilter ? '这个分组还没有条目' : '这本书还没有条目'}</div>`;
         return;
     }
 
-    const openUids = state.reader.openUids;
+    const openUids = state.reader.batchMode ? [] : state.reader.openUids;
     const section = (title, list, hint, open) => {
         if (!list.length) return '';
         return `<details class="wbv-toc-section" ${open ? 'open' : ''}>
@@ -1674,11 +1702,41 @@ function renderTocList() {
     };
 
     refs.tocList.innerHTML = [
-        section('已开启', enabled, '点击条目就地展开编辑', true),
-        section('未开启', disabled, '点右侧开关可启用', true),
+        section('已开启', enabled, state.reader.batchMode ? '' : '点击条目就地展开编辑', true),
+        section('未开启', disabled, state.reader.batchMode ? '' : '点右侧开关可启用', true),
     ].join('');
 
     restoreDirtyEditors();
+}
+
+function resetBatchMode() {
+    state.reader.batchMode = false;
+    state.reader.batchUids.clear();
+}
+
+function updateBatchControls(total) {
+    const { batchMode, batchUids, loading, name } = state.reader;
+    const busy = readerChanges.has(name) || otherReaderWrites.has(name);
+    refs.openbook.classList.toggle('is-batch-mode', batchMode);
+    refs.batchToggle.disabled = loading || busy || (!batchMode && total === 0);
+    refs.batchToggle.textContent = batchMode ? '退出批量模式' : '批量更改';
+    refs.batchToggle.setAttribute('aria-expanded', String(batchMode));
+    refs.batchTools.hidden = !batchMode;
+    refs.batchCount.textContent = busy && batchMode ? '正在保存…' : `已选 ${batchUids.size} 项`;
+    refs.batchAll.checked = total > 0 && batchUids.size === total;
+    refs.batchAll.indeterminate = batchUids.size > 0 && batchUids.size < total;
+    refs.batchAll.disabled = loading || busy || total === 0;
+    for (const button of refs.batchActions) button.disabled = loading || busy || !batchUids.size;
+}
+
+function syncBatchChecks() {
+    const checks = refs.tocList.querySelectorAll('[data-role="batch-entry"]');
+    for (const input of checks) {
+        input.checked = state.reader.batchUids.has(input.dataset.uid);
+        input.disabled = readerChanges.has(state.reader.name);
+        input.closest('.wbv-toc-row').classList.toggle('is-batch-selected', input.checked);
+    }
+    updateBatchControls(checks.length);
 }
 
 /**
@@ -1731,16 +1789,26 @@ function tocRowHtml(entry, groupMap) {
     const groups = groupMap[entry.uid] || [];
     // 条目归属多个组时也只显示统一按钮文案，具体归属在点开分组选择器后查看。
     const groupLabel = '分组';
-    const badge = entry.constant ? '<span class="wbv-toc-badge constant">常驻</span>' : '<span class="wbv-toc-badge">关键词</span>';
-    return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
-        <span class="wbv-toc-main">
-            <span class="wbv-toc-dot"></span>
-            <span class="wbv-toc-text">
-                <span class="wbv-toc-name">${esc(title)}</span>
-                <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
-            </span>
+    const [symbol, strategy] = entry.constant ? ['🔵', '蓝灯 · 常驻'] : entry.vectorized ? ['🔗', '向量检索'] : ['🟢', '绿灯 · 关键词'];
+    const nextLight = entry.constant ? '绿灯' : '蓝灯';
+    const main = `<span class="wbv-toc-main">
+        <span class="wbv-toc-dot"></span>
+        <span class="wbv-toc-text">
+            <span class="wbv-toc-name">${esc(title)}</span>
+            <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
         </span>
-        ${badge}
+    </span>`;
+    if (state.reader.batchMode) {
+        const selected = state.reader.batchUids.has(String(entry.uid));
+        const busy = readerChanges.has(state.reader.name);
+        return `<div class="wbv-toc-row ${off} ${selected ? 'is-batch-selected' : ''}">
+            <label class="wbv-toc-check"><input type="checkbox" data-role="batch-entry" data-uid="${esc(entry.uid)}" aria-label="选择 ${esc(title)}" ${selected ? 'checked' : ''} ${busy ? 'disabled' : ''}>${main}</label>
+            <span class="wbv-toc-light" role="img" aria-label="${strategy}" title="${strategy}">${symbol}</span>
+        </div>`;
+    }
+    return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
+        ${main}
+        <button class="wbv-toc-light" type="button" data-act="toggle-light" data-uid="${esc(entry.uid)}" title="${strategy}；点击切换为${nextLight}" aria-label="${esc(`${title}：${strategy}；点击切换为${nextLight}`)}">${symbol}</button>
         <button class="wbv-toc-switch" type="button" data-act="toggle-entry" data-uid="${esc(entry.uid)}" title="${entry.disable ? '启用条目' : '关闭条目'}" aria-label="切换条目"></button>
         <button class="wbv-toc-tag ${groups.length ? 'has-tag' : ''}" type="button" data-act="entry-group" data-uid="${esc(entry.uid)}" aria-haspopup="dialog" aria-label="选择条目分组" title="${esc(groups.length ? groups.join('、') : '选择条目分组')}">${esc(groupLabel)}</button>
     </div>`;
@@ -1986,7 +2054,21 @@ function onRootInput(event) {
 function onRootChange(event) {
     markEditorDirty(event.target);
     const role = event.target.dataset.role;
-    if (role === 'cover-file') {
+    if (role === 'batch-entry' || role === 'batch-all') {
+        if (!state.reader.batchMode || state.reader.loading || readerChanges.has(state.reader.name)) return;
+        const { batchUids } = state.reader;
+        if (role === 'batch-all') {
+            batchUids.clear();
+            if (event.target.checked) {
+                for (const input of refs.tocList.querySelectorAll('[data-role="batch-entry"]')) batchUids.add(input.dataset.uid);
+            }
+        } else if (event.target.checked) {
+            batchUids.add(event.target.dataset.uid);
+        } else {
+            batchUids.delete(event.target.dataset.uid);
+        }
+        syncBatchChecks();
+    } else if (role === 'cover-file') {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (file) handleCoverFile(file);
@@ -2126,8 +2208,22 @@ async function handleAction(action, el) {
             exitReader();
             return;
         case 'reader-refresh':
-            await refreshReader();
+            if (!readerChanges.has(state.reader.name)) await refreshReader();
             return;
+        case 'batch-toggle':
+            if (otherReaderWrites.has(state.reader.name) || readerChanges.has(state.reader.name)) return;
+            if (state.reader.batchMode) resetBatchMode();
+            else state.reader.batchMode = true;
+            renderTocList();
+            return;
+        case 'batch-apply':
+            if (state.reader.batchMode) await applyReaderChange([...state.reader.batchUids], el.dataset.change, { batch: true });
+            return;
+        case 'toggle-light': {
+            const entry = state.reader.data?.entries?.[uid];
+            if (entry && !state.reader.batchMode) await applyReaderChange([uid], entry.constant ? 'green' : 'blue');
+            return;
+        }
         case 'toggle-editor': {
             if (uid === undefined) return;
             const list = state.reader.openUids;
@@ -2142,13 +2238,13 @@ async function handleAction(action, el) {
             return;
         }
         case 'save-entry':
-            await saveEntryFromCard(uid, el);
+            await runOtherReaderWrite(() => saveEntryFromCard(uid, el));
             return;
         case 'delete-entry':
-            await deleteEntryFromCard(uid);
+            await runOtherReaderWrite(() => deleteEntryFromCard(uid));
             return;
         case 'toggle-entry':
-            await toggleEntry(uid);
+            await runOtherReaderWrite(() => toggleEntry(uid));
             return;
         case 'entry-group':
             if (state.reader.name && state.reader.data?.entries?.[uid]) openEntryGroupPicker(state.reader.name, uid);
@@ -2162,7 +2258,7 @@ async function handleAction(action, el) {
             renderTocList();
             return;
         case 'new-entry':
-            await createReaderEntry(el);
+            await runOtherReaderWrite(() => createReaderEntry(el));
             return;
         case 'book-color': {
             const name = state.selected;
@@ -2238,6 +2334,75 @@ async function toggleGlobal() {
 /* ------------------------------------------------------------------ */
 
 const creatingEntries = new Set();
+const readerChanges = new Set();
+const otherReaderWrites = new Set();
+
+async function runOtherReaderWrite(operation) {
+    const name = state.reader.name;
+    if (!name || state.reader.batchMode || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+    otherReaderWrites.add(name);
+    refs.batchToggle.disabled = true;
+    try {
+        await operation();
+    } finally {
+        otherReaderWrites.delete(name);
+        if (root && state.reader.open && state.reader.name === name) {
+            updateBatchControls(refs.tocList.querySelectorAll('.wbv-toc-row').length);
+        }
+    }
+}
+
+const ENTRY_CHANGES = new Map([
+    ['enable', { disable: false }],
+    ['disable', { disable: true }],
+    ['blue', { constant: true, vectorized: false }],
+    ['green', { constant: false, vectorized: false }],
+]);
+
+async function applyReaderChange(uids, change, { batch = false } = {}) {
+    const name = state.reader.name;
+    const patch = ENTRY_CHANGES.get(change);
+    if (!patch || !name || !uids.length || state.reader.loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+    if (typeof adapter.updateEntries !== 'function') return toast('当前环境不支持这项操作');
+    const mountedRoot = root;
+    const currentAdapter = adapter;
+    const sameReader = () => root === mountedRoot && state.reader.open && state.reader.name === name;
+    readerChanges.add(name);
+    if (batch) syncBatchChecks();
+    else refs.batchToggle.disabled = true;
+    try {
+        const { data, updatedUids } = await currentAdapter.updateEntries(name, uids, patch);
+        if (root !== mountedRoot) return;
+        if (state.selected === name) state.selectedData = data;
+        if (sameReader()) {
+            // 已明确保存的字段用新值，其他尚未保存的编辑维持原样。
+            snapshotDirtyEditors();
+            for (const uid of updatedUids) {
+                const draft = state.reader.drafts.get(uid);
+                if (!draft) continue;
+                for (const field of Object.keys(patch)) delete draft[field];
+                if (!Object.keys(draft).length) state.reader.drafts.delete(uid);
+                refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)?.classList.remove('is-dirty');
+            }
+            state.reader.data = data;
+            if (batch) state.reader.batchUids.clear();
+            renderReaderHead();
+        }
+        renderShelf();
+        renderTop();
+        if (batch) toast(updatedUids.length ? `已处理 ${updatedUids.length} 个条目` : '所选条目已不存在');
+        else if (!updatedUids.length) toast('条目已不存在');
+    } catch (error) {
+        console.error('[WBV] 条目更改失败', error);
+        if (root === mountedRoot) toast('未能确认保存，请刷新目录后重试');
+    } finally {
+        readerChanges.delete(name);
+        if (sameReader()) {
+            renderTocList();
+            if (!batch) refs.tocList.querySelector(`.wbv-toc-light[data-uid="${attrSel(uids[0])}"]`)?.focus({ preventScroll: true });
+        }
+    }
+}
 
 async function createReaderEntry(button) {
     const name = state.reader.name;
@@ -2295,6 +2460,7 @@ async function createReaderEntry(button) {
 async function enterReader(name) {
     if (!name) return;
     state.selected = name;
+    resetBatchMode();
     state.reader.open = true;
     state.reader.name = name;
     state.reader.query = '';
@@ -2323,6 +2489,7 @@ async function enterReader(name) {
 }
 
 function exitReader() {
+    resetBatchMode();
     state.reader.open = false;
     state.reader.name = null;
     state.reader.data = null;
@@ -3588,6 +3755,50 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
                 console.warn('[WBV] 条目列表刷新失败', error);
             }
             return await worldInfo.loadWorldInfo(name);
+        },
+
+        async updateEntries(name, uids, patch) {
+            const current = await worldInfo.loadWorldInfo(name);
+            if (!current?.entries) throw new Error('无法读取世界书条目');
+            const data = structuredClone(current);
+            const updatedUids = [];
+            const fields = Object.entries(patch);
+            let changed = false;
+            for (const uid of new Set(uids)) {
+                if (!Object.hasOwn(data.entries, uid) || !data.entries[uid]) continue;
+                const entry = data.entries[uid];
+                updatedUids.push(uid);
+                if (fields.some(([field, value]) => entry[field] !== value)) changed = true;
+                Object.assign(entry, patch);
+                for (const [field, value] of fields) {
+                    const [key, originalValue] = field === 'disable' ? ['enabled', !value]
+                        : field === 'vectorized' ? ['extensions.vectorized', value] : ['constant', value];
+                    worldInfo.setWIOriginalDataValue?.(data, entry.uid, key, originalValue);
+                }
+            }
+            if (!changed) return { data: current, updatedUids };
+            let saved;
+            try {
+                // 整本书只写一次；绕开原版乐观缓存，确认服务器上的字段已更新。
+                await worldInfo.saveWorldInfo(name, data, true);
+                worldInfo.worldInfoCache?.delete(name);
+                saved = await worldInfo.loadWorldInfo(name);
+                if (!saved?.entries || updatedUids.some((uid) => !Object.hasOwn(saved.entries, uid)
+                    || fields.some(([field, value]) => saved.entries[uid]?.[field] !== value))) {
+                    throw new Error('重新读取时未找到已保存的条目更改');
+                }
+            } catch (error) {
+                worldInfo.worldInfoCache?.delete(name);
+                throw error;
+            }
+            if (editorSelect()?.value === String(worldNames().indexOf(name))) {
+                try {
+                    await worldInfo.showWorldEditor(name);
+                } catch (error) {
+                    console.warn('[WBV] 条目已保存，原版目录刷新失败', error);
+                }
+            }
+            return { data: saved, updatedUids };
         },
 
         /** 把一张编辑卡片收集到的补丁写进条目并落盘，返回最新数据 */
