@@ -685,11 +685,10 @@ function shellHtml() {
         <div class="wbv-pager" role="group" aria-label="书架翻层">
             <button class="wbv-page-arrow" type="button" data-act="page-prev" aria-label="上一层" disabled>‹</button>
             <span class="wbv-page-prefix" data-role="page-prefix" aria-hidden="true">第</span>
-            <input type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" data-role="page-number" value="1" aria-label="层码" aria-describedby="wbv-page-hint" maxlength="12">
+            <input type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" data-role="page-number" value="1" aria-label="层码" maxlength="12">
             <span class="wbv-page-count" data-role="page-count" aria-label="共 1 层">/ 1 层</span>
             <button class="wbv-page-go" type="button" data-act="page-jump">跳转</button>
             <button class="wbv-page-arrow" type="button" data-act="page-next" aria-label="下一层" disabled>›</button>
-            <small id="wbv-page-hint">输入层码跳转</small>
         </div>
     </div>
 
