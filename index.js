@@ -1,3658 +1,2475 @@
-/**
- * Worldbook Visual - SillyTavern 世界书可视化书架
- * 适配 SillyTavern 1.19.1，移动端优先。
- *
- * 安装：把本文件夹放到
- *   SillyTavern/public/scripts/extensions/third-party/worldbook-visual/
- * 然后在扩展面板启用「可视化世界书架」。
- */
+/* Worldbook Visual - 跟随 SillyTavern 主题的玻璃书架 */
 
 /* ------------------------------------------------------------------ */
-/* 主题配色                                                            */
-/*                                                                     */
-/* 不再写死马卡龙色板：每本书的颜色由当前主题的「主色」实时推导，      */
-/* 整排共用同一个色相，只用明度从浅到深分档，黑白主题则退化成纯灰阶。  */
-/*                                                                     */
-/* 主色只看结构性颜色（面板底色 → 聊天底色 → 正文色 → 边框），        */
-/* 刻意不看 --SmartThemeQuoteColor：那是引用文字的装饰色，很多纯黑白   */
-/* 主题会把它设成粉色，拿它染书脊会让整排书变粉。                      */
+/* 主题变量层                                                          */
+/* 所有颜色都从当前主题的 CSS 变量推导，不写死任何色值。               */
+/*   --SmartThemeBodyColor    正文色  -> 文字、细线、书脊文字           */
+/*   --SmartThemeBlurTintColor 面板底色 -> 玻璃面、遮罩                 */
+/*   --SmartThemeQuoteColor   强调色  -> 选中态、开关、书脊配色基准      */
+/*   --SmartThemeShadowColor  阴影色                                    */
 /* ------------------------------------------------------------------ */
 
-/* 结构性颜色，按代表性从强到弱排列 */
-const HUE_TOKENS = [
-    '--SmartThemeBlurTintColor',
-    '--SmartThemeChatTintColor',
-    '--SmartThemeBodyColor',
-    '--SmartThemeBorderColor',
-];
-
-const THEME_TOKENS = {
-    body: ['--SmartThemeBodyColor'],
-    tint: ['--SmartThemeBlurTintColor', '--SmartThemeChatTintColor'],
-};
-
-let probeContext = null;
-
-/** 把任意 CSS 颜色字符串解析成 [r, g, b]，失败返回 null */
-function parseCssColor(value) {
-    const text = String(value || '').trim();
-    if (!text) return null;
-    try {
-        probeContext = probeContext || document.createElement('canvas').getContext('2d');
-        // 用一个哨兵值：颜色非法时 canvas 会原样保留它，就能识别出解析失败
-        probeContext.fillStyle = '#010203';
-        probeContext.fillStyle = text;
-        const normalized = probeContext.fillStyle;
-        if (typeof normalized !== 'string') return null;
-        if (normalized === '#010203') return null;
-        if (normalized.startsWith('#')) return parseHex(normalized);
-        const match = normalized.match(/rgba?\(([^)]+)\)/);
-        if (!match) return null;
-        const parts = match[1].split(',').map((n) => Number.parseFloat(n));
-        if (parts.length < 3 || parts.some((n) => Number.isNaN(n))) return null;
-        return [parts[0], parts[1], parts[2]];
-    } catch {
-        return null;
-    }
-}
+#wbv-root,
+#wbv-portal {
+    /* 文字 */
+    --wbv-ink: var(--SmartThemeBodyColor, #e8e8e8);
+    --wbv-ink-2: color-mix(in srgb, var(--wbv-ink) 78%, transparent);
+    --wbv-ink-3: color-mix(in srgb, var(--wbv-ink) 56%, transparent);
+    --wbv-ink-4: color-mix(in srgb, var(--wbv-ink) 38%, transparent);
+
+    /* 玻璃面：主题底色分 6 层，深色主题自动变深、浅色主题自动变浅 */
+    --wbv-tint: var(--SmartThemeBlurTintColor, rgba(30, 30, 30, 0.86));
+    --wbv-s1: color-mix(in srgb, var(--wbv-tint) 18%, transparent);
+    --wbv-s2: color-mix(in srgb, var(--wbv-tint) 30%, transparent);
+    --wbv-s3: color-mix(in srgb, var(--wbv-tint) 44%, transparent);
+    --wbv-s4: color-mix(in srgb, var(--wbv-tint) 58%, transparent);
+    --wbv-s5: color-mix(in srgb, var(--wbv-tint) 74%, transparent);
+    --wbv-s6: color-mix(in srgb, var(--wbv-tint) 90%, transparent);
+
+    /* 细线与高光：文字色低透明度，深/浅主题都成立 */
+    --wbv-h1: color-mix(in srgb, var(--wbv-ink) 8%, transparent);
+    --wbv-h2: color-mix(in srgb, var(--wbv-ink) 15%, transparent);
+    --wbv-h3: color-mix(in srgb, var(--wbv-ink) 24%, transparent);
+
+    /* 强调色 */
+    --wbv-accent: var(--SmartThemeQuoteColor, var(--wbv-ink));
+    --wbv-a1: color-mix(in srgb, var(--wbv-accent) 16%, transparent);
+    --wbv-a2: color-mix(in srgb, var(--wbv-accent) 32%, transparent);
+    --wbv-a3: color-mix(in srgb, var(--wbv-accent) 55%, transparent);
+    --wbv-a4: color-mix(in srgb, var(--wbv-accent) 82%, transparent);
+
+    /* 阴影 */
+    --wbv-shadow: var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.55));
+    --wbv-sh1: color-mix(in srgb, var(--wbv-shadow) 30%, transparent);
+    --wbv-sh2: color-mix(in srgb, var(--wbv-shadow) 55%, transparent);
+    --wbv-sh3: color-mix(in srgb, var(--wbv-shadow) 80%, transparent);
+
+    /* 书脊打光：白光只做高光，不承担配色 */
+    --wbv-gl1: rgba(255, 255, 255, 0.1);
+    --wbv-gl2: rgba(255, 255, 255, 0.2);
+    --wbv-gl3: rgba(255, 255, 255, 0.32);
+    --wbv-gl4: rgba(255, 255, 255, 0.5);
+
+    --wbv-radius: 18px;
+}
+
+/* 老浏览器（不支持 color-mix）降级：全部走中性灰玻璃，不出现固定配色 */
+@supports not (color: color-mix(in srgb, #000 50%, #fff)) {
+    #wbv-root,
+    #wbv-portal {
+        --wbv-ink-2: rgba(210, 210, 210, 0.78);
+        --wbv-ink-3: rgba(210, 210, 210, 0.56);
+        --wbv-ink-4: rgba(210, 210, 210, 0.38);
+        --wbv-s1: rgba(128, 128, 128, 0.1);
+        --wbv-s2: rgba(128, 128, 128, 0.18);
+        --wbv-s3: rgba(128, 128, 128, 0.26);
+        --wbv-s4: rgba(128, 128, 128, 0.36);
+        --wbv-s5: rgba(128, 128, 128, 0.48);
+        --wbv-s6: rgba(40, 40, 40, 0.72);
+        --wbv-h1: rgba(200, 200, 200, 0.1);
+        --wbv-h2: rgba(200, 200, 200, 0.18);
+        --wbv-h3: rgba(200, 200, 200, 0.26);
+        --wbv-a1: rgba(150, 180, 200, 0.16);
+        --wbv-a2: rgba(150, 180, 200, 0.32);
+        --wbv-a3: rgba(150, 180, 200, 0.55);
+        --wbv-a4: rgba(150, 180, 200, 0.82);
+        --wbv-sh1: rgba(0, 0, 0, 0.16);
+        --wbv-sh2: rgba(0, 0, 0, 0.3);
+        --wbv-sh3: rgba(0, 0, 0, 0.45);
+    }
+}
+
+#wbv-root {
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    margin: 6px 0 14px;
+    padding: 12px 10px 16px;
+    border-radius: 22px;
+    color: var(--wbv-ink);
+    font-size: 14px;
+    line-height: 1.45;
+    background: linear-gradient(158deg, var(--wbv-s3), var(--wbv-s2));
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 18px 42px -30px var(--wbv-shadow);
+    backdrop-filter: blur(14px) saturate(1.14);
+    -webkit-backdrop-filter: blur(14px) saturate(1.14);
+    overflow: hidden;
+    isolation: isolate;
+}
+
+#wbv-root,
+#wbv-root * {
+    box-sizing: border-box;
+}
+
+#wbv-root button,
+#wbv-root input,
+#wbv-root select {
+    font-family: inherit;
+    color: inherit;
+}
+
+#wbv-root button {
+    appearance: none;
+    -webkit-appearance: none;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    font-size: inherit;
+    line-height: 1.1;
+    padding: 0;
+}
+
+#wbv-root button:focus-visible,
+#wbv-root input:focus-visible {
+    outline: 2px solid var(--wbv-a3);
+    outline-offset: 2px;
+}
 
-function themeColor(names, fallback) {
-    const roots = [document.documentElement, document.body].filter(Boolean);
-    for (const node of roots) {
-        const style = getComputedStyle(node);
-        for (const name of names) {
-            const rgb = parseCssColor(style.getPropertyValue(name));
-            if (rgb) return rgb;
-        }
-    }
-    return fallback;
-}
-
-/** 取出颜色字符串里的 alpha，取不到按 1 算 */
-function alphaOf(value) {
-    const match = String(value || '').match(/rgba?\([^)]*?,\s*([0-9.]+)\s*\)/);
-    if (!match) return 1;
-    const alpha = Number.parseFloat(match[1]);
-    return Number.isNaN(alpha) ? 1 : alpha;
-}
-
-/**
- * 主题主色：按代表性从强到弱扫一遍结构性颜色，取第一个「看得出颜色」的。
- * 全都很灰就说明这是黑白主题，直接返回中性灰，交给 buildPalette 走灰阶。
- */
-function themeMainColor() {
-    const roots = [document.documentElement, document.body].filter(Boolean);
-    for (const node of roots) {
-        const style = getComputedStyle(node);
-        for (const name of HUE_TOKENS) {
-            const raw = style.getPropertyValue(name);
-            const rgb = parseCssColor(raw);
-            if (!rgb) continue;
-            if (alphaOf(raw) < 0.2) continue; // 全透明的底色代表不了主题
-            if (chromaOf(rgb) >= 0.035) return rgb;
-        }
-    }
-    return [190, 190, 190];
-}
-
-/** 色度：max-min。比 HSL 饱和度可靠 —— 近白/近黑的 HSL 饱和度会虚高，
- *  比如 #fcfaf7 这种米白算出来有 45%，但看上去就是白的。 */
-function chromaOf([r, g, b]) {
-    return (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-}
-
-function rgbToHsl([r, g, b]) {
-    const rn = r / 255;
-    const gn = g / 255;
-    const bn = b / 255;
-    const max = Math.max(rn, gn, bn);
-    const min = Math.min(rn, gn, bn);
-    const l = (max + min) / 2;
-    if (max === min) return [0, 0, l];
-    const d = max - min;
-    const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-    let h;
-    if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
-    else if (max === gn) h = ((bn - rn) / d + 2) / 6;
-    else h = ((rn - gn) / d + 4) / 6;
-    return [h * 360, s, l];
-}
-
-function hslToHex([h, s, l]) {
-    const hue = ((h % 360) + 360) % 360;
-    const sat = clamp(s, 0, 1);
-    const light = clamp(l, 0, 1);
-    const c = (1 - Math.abs(2 * light - 1)) * sat;
-    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
-    const m = light - c / 2;
-    const table = [
-        [c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x],
-    ];
-    const [r, g, b] = table[Math.floor(hue / 60) % 6];
-    return toHex([(r + m) * 255, (g + m) * 255, (b + m) * 255]);
-}
-
-/**
- * 由主题主色生成一组书脊配色。
- *
- * 只有一条色相，区分全靠明度：从最浅到最深等距取 8 档，像同一本书的不同印次。
- * - 主题是黑白灰时，色相本身没有意义（纯白的 HSL 色相恒为 0，硬做偏移会跑出
- *   粉/橙/蓝这些杂色），所以直接走中性灰阶，一点颜色都不掺。
- * - 主题有主色时只借用它的色相，饱和度由主题自身的色度决定，上限 0.3。
- * - 明度范围跟着背景走：深色主题整体压暗但保底 0.30，浅色主题整体提亮但封顶 0.88，
- *   两端都留出和背景的对比，最深/最浅的书不会糊进背景。
- */
-const RAMP_STEPS = 8;
-
-function buildPalette(mainRgb, bgRgb) {
-    const [hue] = rgbToHsl(mainRgb);
-    const bgLight = rgbToHsl(bgRgb)[2];
-    const dark = bgLight < 0.5;
-    // 主题本身有多彩，书脊就跟着有多彩；黑白主题色度为 0，直接走灰阶
-    const chroma = chromaOf(mainRgb);
-    const neutral = chroma < 0.035;
-    const usedSat = neutral ? 0 : clamp(chroma * 3, 0.05, 0.3);
-    // 两端都往中间收一点：最浅的书不会糊进浅色面板，最深的书也不会糊进深色面板
-    const top = dark ? 0.85 : 0.85;
-    const bottom = dark ? 0.29 : 0.33;
-
-    return Array.from({ length: RAMP_STEPS }, (_, index) => {
-        const t = index / (RAMP_STEPS - 1);
-        const light = top + (bottom - top) * t;
-        const base = hslToHex([hue, usedSat, light]);
-        // 书脊底部的收边：比主色再深一点，同一色相
-        const deep = hslToHex([hue, usedSat, clamp(light - 0.09, 0.06, 0.94)]);
-        // 书脊文字：浅脊压深字、深脊提亮字，保证每档都读得清
-        const ink = light > 0.6
-            ? hslToHex([hue, Math.min(usedSat, 0.18), 0.14])
-            : hslToHex([hue, Math.min(usedSat, 0.1), 0.96]);
-        return { base, deep, ink };
-    });
-}
-
-let paletteCache = { key: '', list: null };
-
-function themePalette() {
-    const main = themeMainColor();
-    const bg = themeColor(THEME_TOKENS.tint, null) || themeColor(THEME_TOKENS.body, [235, 235, 235]);
-    const key = `${main.join(',')}|${bg.join(',')}`;
-    if (paletteCache.key !== key || !paletteCache.list) {
-        paletteCache = { key, list: buildPalette(main, bg) };
-    }
-    return paletteCache.list;
-}
-
-/**
- * 黑白主题下，主题自带的引用色往往还是彩色的（比如粉色）。
- * 这时候把插件自己的强调色也收成中性，避免书架是灰的、按钮却是粉的。
- */
-function applyAccent() {
-    const neutral = chromaOf(themeMainColor()) < 0.035;
-    for (const node of [root, portal]) {
-        if (!node) continue;
-        if (neutral) node.style.setProperty('--wbv-accent', 'var(--wbv-ink)');
-        else node.style.removeProperty('--wbv-accent');
-    }
+#wbv-root .wbv-hidden {
+    display: none !important;
 }
 
-const BOOK_SVG = `\x3csvg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"\x3e
-\x3crect width="150" height="210" rx="4" fill="#ffffff"/\x3e
-\x3crect width="16" height="210" fill="#000000" opacity="0.13"/\x3e
-\x3crect x="15" y="0" width="3" height="210" fill="#000000" opacity="0.28"/\x3e
-\x3crect x="130" y="0" width="20" height="210" fill="#000000" opacity="0.09"/\x3e
-\x3crect x="0.5" y="0.5" width="149" height="209" rx="4" fill="none" stroke="#000000" stroke-opacity="0.35"/\x3e
-\x3c/svg\x3e`;
-
-const STITCH_SVG = `\x3csvg class="wbv-book-decoration" viewBox="0 0 160 200" preserveAspectRatio="none" aria-hidden="true"\x3e
-    \x3cpath d="M12 0v200 M0 24h12 M0 75h12 M0 125h12 M0 176h12" fill="none" stroke="#efddba" stroke-width="2.5"/\x3e
-    \x3cpath d="M12 24h.1 M12 75h.1 M12 125h.1 M12 176h.1" fill="none" stroke="#8c7159" stroke-width="5" stroke-linecap="round"/\x3e
-\x3c/svg\x3e`;
-
-const BOOK_MODELS = [
-    { id: 'classic', name: '经典默认', width: 5, height: 7, description: '原来的玻璃书架书模，保留经典书脊和柔和阴影。', decoration: BOOK_SVG },
-    { id: 'paperback', name: '窄版平装', width: 9, height: 16, description: '竖长的封面、细书脊和薄纸边。' },
-    { id: 'hardcover', name: '立体精装', width: 3, height: 4, description: '硬封面略微凸起，右侧露出有厚度的书页。' },
-    { id: 'cloth', name: '布面藏书', width: 2, height: 3, description: '织纹书脊搭配细金边，像收藏版书籍。' },
-    { id: 'stitched', name: '露线古籍', width: 4, height: 5, description: '纸质书衣，左侧露出四孔装订线。', decoration: STITCH_SVG },
-];
-
-const KEYS = {
-    colors: 'wbv1:colors',
-    palettes: 'wbv1:color-palettes',
-    spines: 'wbv1:spines',
-    covers: 'wbv1:covers',
-    groups: 'wbv1:groups',
-    entryGroups: 'wbv1:entry-groups',
-    bookOrder: 'wbv1:book-order',
-    settings: 'wbv1:settings',
-};
-
-const state = {
-    books: [],
-    bindings: new Map(),
-    selected: null,
-    selectedData: null,
-    selectedLoading: false,
-    gridOpenedBook: null,
-    mode: 'shelf',
-    bookModel: 'classic',
-    bookOrder: [],
-    sorting: false,
-    orderDirty: false,
-    page: 0,
-    lastSlice: null,
-    query: '',
-    colors: {},
-    palettes: [],
-    spines: {},
-    covers: {},
-    groups: {},
-    entryGroups: {},
-    activeGroup: null,
-    showGroups: false,
-    originalSettings: false,
-    pendingRename: null,
-    reader: {
-        open: false,
-        name: null,
-        data: null,
-        query: '',
-        group: null,
-        loading: false,
-        openUids: [],
-        drafts: new Map(),
-    },
-};
-
-let adapter = null;
-let root = null;
-let scope = null;
-let ui = null;
-let stopBindingWatch = null;
-
-/* ------------------------------------------------------------------ */
-/* 工具                                                                */
-/* ------------------------------------------------------------------ */
-
-function esc(value) {
-    return String(value ?? '').replace(/[&<>"']/g, (char) => ({
-        '&': '&amp;',
-        '<': '&lt;',
-        '>': '&gt;',
-        '"': '&quot;',
-        "'": '&#39;',
-    }[char]));
-}
-
-function clamp(value, min, max) {
-    return Math.min(max, Math.max(min, value));
-}
-
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function debounce(fn, wait = 120) {
-    let timer = null;
-    return (...args) => {
-        clearTimeout(timer);
-        timer = setTimeout(() => fn(...args), wait);
-    };
-}
-
-function hashString(str) {
-    let hash = 2166136261;
-    for (let i = 0; i < str.length; i++) {
-        hash ^= str.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-    }
-    return Math.abs(hash);
-}
-
-function readJson(key, fallback) {
-    try {
-        const raw = globalThis.localStorage.getItem(key);
-        if (!raw) return fallback;
-        const data = JSON.parse(raw);
-        return data && typeof data === 'object' ? data : fallback;
-    } catch {
-        return fallback;
-    }
+/* ---------- 顶部选书 ---------- */
+
+#wbv-root .wbv-nav {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
 }
-
-function writeJson(key, value) {
-    try {
-        globalThis.localStorage.setItem(key, JSON.stringify(value));
-        return true;
-    } catch (error) {
-        console.warn('[WBV] 本地存储写入失败', error);
-        return false;
-    }
+
+#wbv-root .wbv-round {
+    flex: 0 0 auto;
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--wbv-ink-3);
+    font-size: 22px;
+    font-weight: 300;
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 6px 16px -12px var(--wbv-sh1);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+#wbv-root .wbv-round:hover {
+    background: var(--wbv-s4);
+    color: var(--wbv-ink-2);
+    transform: translateY(-1px);
 }
+
+#wbv-root .wbv-round:active {
+    transform: scale(0.94);
+}
 
-function readSetting(key, fallback) {
-    const data = readJson(KEYS.settings, {});
-    return Object.hasOwn(data, key) ? data[key] : fallback;
+#wbv-root .wbv-title-block {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    align-items: flex-start;
+}
+
+#wbv-root .wbv-bookname {
+    max-width: 100%;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-function writeSetting(key, value) {
-    const data = readJson(KEYS.settings, {});
-    data[key] = value;
-    return writeJson(KEYS.settings, data);
+#wbv-root .wbv-status-row {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+    max-width: 100%;
+}
+
+#wbv-root .wbv-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    transition: background 0.18s ease;
 }
 
-function parseHex(hex) {
-    const text = String(hex || '').replace('#', '');
-    if (text.length === 3) {
-        return [
-            parseInt(text[0] + text[0], 16),
-            parseInt(text[1] + text[1], 16),
-            parseInt(text[2] + text[2], 16),
-        ];
-    }
-    if (text.length !== 6) return [220, 220, 220];
-    return [
-        parseInt(text.slice(0, 2), 16),
-        parseInt(text.slice(2, 4), 16),
-        parseInt(text.slice(4, 6), 16),
-    ];
-}
-
-function toHex([r, g, b]) {
-    const value = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, '0');
-    return `#${value(r)}${value(g)}${value(b)}`;
-}
-
-function normalizeHexColor(value) {
-    const text = String(value || '').trim().replace(/^#/, '');
-    if (/^[0-9a-f]{3}$/i.test(text)) {
-        return `#${[...text].map((char) => char + char).join('').toLowerCase()}`;
-    }
-    if (/^[0-9a-f]{6}$/i.test(text)) return `#${text.toLowerCase()}`;
-    return null;
-}
-
-function shade(hex, amount) {
-    const [r, g, b] = parseHex(hex);
-    const target = amount < 0 ? 0 : 255;
-    const ratio = Math.abs(amount) / 100;
-    return toHex([
-        r + (target - r) * ratio,
-        g + (target - g) * ratio,
-        b + (target - b) * ratio,
-    ]);
-}
-
-function pastelize(rgb) {
-    const [r, g, b] = rgb;
-    const mix = (channel) => channel * 0.34 + 255 * 0.66;
-    return toHex([mix(r), mix(g), mix(b)]);
-}
-
-/* ------------------------------------------------------------------ */
-/* 入口                                                                */
-/* ------------------------------------------------------------------ */
-
-export async function init() {
-    if (root) return;
-
-    if (globalThis.__WBV_PREVIEW__) {
-        const preview = globalThis.__WBV_PREVIEW__;
-        await mount({
-            host: preview.host,
-            scope: preview.scope || preview.host,
-            insertBefore: preview.insertBefore || null,
-            adapter: preview.adapter,
-            preview: true,
-        });
-        return;
-    }
+#wbv-root .wbv-status:not(.wbv-status-readonly):not(:disabled):hover {
+    background: var(--wbv-s4);
+}
 
-    try {
-        const script = await import('../../../../script.js');
-        const worldInfo = await import('../../../../scripts/world-info.js');
-        const { Popup, POPUP_RESULT } = await import('../../../../scripts/popup.js');
-        const { translate } = await import('../../../../scripts/i18n.js');
-        const { getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename } = await import('../../../../scripts/utils.js');
-        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename });
-
-        const host = document.getElementById('wi-holder');
-        const worldInfoScope = document.getElementById('WorldInfo');
-        if (!host || !worldInfoScope) {
-            console.warn('[WBV] 未找到世界书面板，扩展不会启动');
-            return;
-        }
-
-        await stAdapter.init();
-        await mount({
-            host,
-            scope: worldInfoScope,
-            insertBefore: document.getElementById('wiTopBlock'),
-            adapter: stAdapter,
-            preview: false,
-            script,
-            worldInfo,
-        });
-    } catch (error) {
-        console.error('[WBV] 初始化失败', error);
-        stopBindingWatch?.();
-        stopBindingWatch = null;
-        releaseDrawerLock?.();
-        releaseDrawerLock = null;
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-        scope?.classList.remove('wbv-active');
-        scope?.classList.remove('wbv-reading');
-        root?.remove();
-        root = null;
-        scope = null;
-        ui = null;
-    }
+#wbv-root .wbv-status-readonly {
+    cursor: default;
+}
+
+#wbv-root .wbv-status .wbv-dot {
+    width: 6px;
+    height: 6px;
+}
+
+#wbv-root .wbv-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--wbv-ink-4);
+    box-shadow: 0 0 0 3px var(--wbv-h1);
+    flex: 0 0 auto;
+}
+
+#wbv-root .wbv-status.on .wbv-dot,
+#wbv-root .wbv-dot.on {
+    background: var(--wbv-accent);
+    box-shadow: 0 0 0 3px var(--wbv-a1);
+}
+
+#wbv-root .wbv-status.off .wbv-dot,
+#wbv-root .wbv-dot.off {
+    background: var(--wbv-ink-4);
+    box-shadow: 0 0 0 3px var(--wbv-h1);
+}
+
+/* ---------- 搜索 ---------- */
+
+#wbv-root .wbv-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 11px 0 8px;
+    padding: 8px 11px;
+    border-radius: 14px;
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h2),
+        0 8px 20px -18px var(--wbv-sh1);
 }
+
+#wbv-root .wbv-search-icon {
+    flex: 0 0 auto;
+    width: 15px;
+    height: 15px;
+    color: var(--wbv-ink-3);
+}
 
-export function onDisable() {
-    try {
-        stopBindingWatch?.();
-        stopBindingWatch = null;
-        stopSortDrag();
-        dismissPanelDialog?.();
-        releaseDrawerLock?.();
-        releaseDrawerLock = null;
-        root?.remove();
-        scope?.classList.remove('wbv-reading');
-        scope?.classList.remove('wbv-active');
-        scope?.classList.remove('wbv-original');
-        backToShelfBtn?.remove();
-        backToShelfBtn = null;
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-        document.getElementById('wbv-portal')?.remove();
-        portal = null;
-    } catch (error) {
-        console.warn('[WBV] 清理失败', error);
-    }
-    root = null;
-    scope = null;
-    ui = null;
-}
-
-async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview, script, worldInfo }) {
-    adapter = nextAdapter;
-    state.bindings = new Map();
-    scope = scopeElement;
-    ui = { preview, script, worldInfo };
-    scope?.classList.add('wbv-active');
-
-    state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
-    state.bookModel = bookModelOf(readSetting('bookModel', 'classic')).id;
-    const savedOrder = readJson(KEYS.bookOrder, []);
-    state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
-    state.pendingRename = null;
-    state.sorting = false;
-    state.orderDirty = false;
-    state.gridOpenedBook = null;
-    state.colors = readJson(KEYS.colors, {});
-    const savedPalettes = readJson(KEYS.palettes, []);
-    state.palettes = Array.isArray(savedPalettes)
-        ? [...new Set(savedPalettes.map(normalizeHexColor).filter(Boolean))]
-        : [];
-    state.spines = readJson(KEYS.spines, {});
-    state.covers = readJson(KEYS.covers, {});
-    state.groups = Object.assign(Object.create(null), readJson(KEYS.groups, {}));
-    state.entryGroups = loadEntryGroups();
-
-    root = document.createElement('div');
-    root.id = 'wbv-root';
-    root.innerHTML = shellHtml();
-
-    if (insertBefore && insertBefore.parentElement === host) {
-        host.insertBefore(root, insertBefore);
-    } else {
-        host.appendChild(root);
-    }
+#wbv-root .wbv-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    font-size: 13px;
+    letter-spacing: 0.02em;
+}
+
+#wbv-root .wbv-search input::placeholder {
+    color: var(--wbv-ink-4);
+}
+
+#wbv-root .wbv-search-clear {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--wbv-ink-3);
+    font-size: 14px;
+    background: var(--wbv-s3);
+}
+
+#wbv-root .wbv-search-clear:hover {
+    color: var(--wbv-ink-2);
+}
 
-    cacheRefs();
-    wireEvents();
-    if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
-    mountBackToShelfButton();
-
-    // 上次留在原版模式的话，这次打开也直接恢复原版
-    if (readSetting('originalMode', false)) {
-        state.originalSettings = true;
-        scope?.classList.add('wbv-original');
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-    }
+/* ---------- 工具栏 ---------- */
 
-    adapter.onBooksChanged?.(debounce(() => refreshBooks(), 160));
-    stopBindingWatch = adapter.onBindingsChanged?.(refreshBindingStatus) ?? null;
-    adapter.onBookUpdated?.((name, data) => {
-        if (!name) {
-            refreshBooks();
-            return;
-        }
-        // 原版在保存过程中也会发事件；新增时等后端复读确认后再更新目录。
-        if (creatingEntries.has(name)) return;
-        if (state.selected === name) {
-            state.selectedData = data || state.selectedData;
-        }
-        if (state.reader.open && state.reader.name === name) {
-            state.reader.data = data || state.reader.data;
-            // 重绘会先快照再灌回未保存的输入，可以放心重绘
-            renderTocList();
-            renderReaderHead();
-        }
-        renderShelf();
-    });
-    adapter.onDrawerOpen?.(() => refreshBooks());
-    // 主题换了 -> 重新推导书脊配色并重绘
-    adapter.onThemeChanged?.(() => {
-        paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
-        applyAccent();
-        renderShelf();
-        if (state.reader.open) renderReaderHead();
-    });
-
-    applyAccent();
-    await refreshBooks({ loadSelected: true });
-    renderGroups();
-    renderToolbar();
-    renderReader();
-}
-
-let releaseDrawerLock = null;
-
-function lockWorldDrawer(drawer) {
-    const icon = document.getElementById('WIDrawerIcon');
-    const toggle = icon?.closest('.drawer-toggle');
-    if (!drawer || !toggle) return null;
-    const wasPinned = drawer.classList.contains('pinnedOpen');
-    const iconWasPinned = icon.classList.contains('drawerPinnedOpen');
-    let open = drawer.classList.contains('openDrawer');
-    let manualClose = false;
-    let closeTimer;
-    drawer.classList.add('wbv-keep-open', 'pinnedOpen');
-    icon.classList.add('drawerPinnedOpen');
-
-    const onToggle = (event) => {
-        // Esc 和原版快捷操作也会模拟点击图标，只有实际点击顶栏允许关闭。
-        if (!event.isTrusted || !drawer.classList.contains('openDrawer')) return;
-        manualClose = true;
-        clearTimeout(closeTimer);
-        closeTimer = setTimeout(() => { manualClose = false; }, 0);
-    };
-    toggle.addEventListener('click', onToggle, true);
-    const observer = new MutationObserver(() => {
-        const nextOpen = drawer.classList.contains('openDrawer');
-        if (open && !nextOpen && !manualClose) {
-            drawer.classList.remove('closedDrawer');
-            drawer.classList.add('openDrawer');
-            icon.classList.remove('closedIcon');
-            icon.classList.add('openIcon');
-        } else {
-            open = nextOpen;
-            if (!open) {
-                stopSortDrag();
-                manualClose = false;
-            }
-        }
-        if (!drawer.classList.contains('pinnedOpen')) drawer.classList.add('pinnedOpen');
-        if (!icon.classList.contains('drawerPinnedOpen')) icon.classList.add('drawerPinnedOpen');
-    });
-    observer.observe(drawer, { attributes: true, attributeFilter: ['class'] });
-
-    return () => {
-        observer.disconnect();
-        clearTimeout(closeTimer);
-        toggle.removeEventListener('click', onToggle, true);
-        drawer.classList.remove('wbv-keep-open');
-        drawer.classList.toggle('pinnedOpen', wasPinned);
-        icon.classList.toggle('drawerPinnedOpen', iconWasPinned);
-    };
-}
-
-function shellHtml() {
-    return `
-<div class="wbv-hero">
-    <div class="wbv-nav">
-        <button class="wbv-round" type="button" data-act="prev" aria-label="上一本">‹</button>
-        <div class="wbv-title-block">
-            <div class="wbv-bookname" data-role="bookname">还没有世界书</div>
-            <div class="wbv-status-row" role="group" aria-label="所选世界书的绑定状态">
-                <button class="wbv-status off" type="button" data-act="toggle-global" data-role="status-global" aria-pressed="false">
-                    <span class="wbv-dot" aria-hidden="true"></span><span>全局书</span>
-                </button>
-                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-character" aria-disabled="true">
-                    <span class="wbv-dot" aria-hidden="true"></span><span>角色书</span>
-                </button>
-                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-chat" aria-disabled="true">
-                    <span class="wbv-dot" aria-hidden="true"></span><span>聊天书</span>
-                </button>
-            </div>
-        </div>
-        <button class="wbv-round" type="button" data-act="next" aria-label="下一本">›</button>
-    </div>
-
-    <div class="wbv-search">
-        \x3csvg class="wbv-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"\x3e
-            \x3ccircle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6"/\x3e
-            \x3cpath d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/\x3e
-        \x3c/svg\x3e
-        <input type="search" data-role="shelf-search" placeholder="搜索世界书，快速跳转" autocomplete="off">
-        <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
-    </div>
-
-    <div class="wbv-toolbar">
-        <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
-        <button class="wbv-chip" type="button" data-act="import">导入</button>
-        <button class="wbv-chip" type="button" data-act="export">导出</button>
-        <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
-        <button class="wbv-chip" type="button" data-act="view-groups">查看分组</button>
-        <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
-        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
-        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
-        <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">选择书模</button>
-    </div>
-    <div id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</div>
-
-    <div class="wbv-group-strip" data-role="group-strip"></div>
-
-    <div class="wbv-shelf-head">
-        <span class="wbv-shelf-label" data-role="shelf-label">书架</span>
-        <span class="wbv-pager">
-            <button type="button" data-act="page-prev" aria-label="上一页">‹</button>
-            <button type="button" data-act="page-next" aria-label="下一页">›</button>
-        </span>
-    </div>
-
-    <div data-role="shelf-zone"></div>
-</div>
-
-<div class="wbv-reader">
-    <div class="wbv-reader-head">
-        <button class="wbv-reader-back" type="button" data-act="back">‹ 书架</button>
-        <div class="wbv-reader-book">
-            <span class="wbv-reader-mini" data-role="reader-mini" aria-hidden="true"></span>
-            <div class="wbv-reader-name" data-role="reader-name"><span data-role="reader-title">目录</span><small data-role="reader-meta"></small></div>
-        </div>
-        <button class="wbv-reader-refresh" type="button" data-act="reader-refresh" title="刷新目录">↻</button>
-    </div>
-    <div class="wbv-openbook">
-        <div class="wbv-toc-head">
-            <span class="wbv-toc-title">目录</span>
-            <span class="wbv-toc-count" data-role="toc-count"></span>
-        </div>
-        <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
-        <div class="wbv-toc-groups" data-role="toc-groups"></div>
-        <div data-role="toc-list"></div>
-        <p class="wbv-page-hint">点击条目就地展开编辑，改完点卡片上的「保存」</p>
-        <button class="wbv-page-jump" type="button" data-act="new-entry">＋ 添加新条目</button>
-        <button class="wbv-page-jump" type="button" data-act="manage-entry-groups" aria-haspopup="dialog">管理分组</button>
-    </div>
-</div>
-
-<input type="file" accept="image/*" data-role="cover-file" hidden>
-<input type="file" accept=".json,.png" data-role="import-file" hidden>
-`;
-}
-
-const refs = {};
-
-function cacheRefs() {
-    const get = (role) => root.querySelector(`[data-role="${role}"]`);
-    refs.bookname = get('bookname');
-    refs.statusGlobal = get('status-global');
-    refs.statusCharacter = get('status-character');
-    refs.statusChat = get('status-chat');
-    refs.shelfSearch = get('shelf-search');
-    refs.shelfLabel = get('shelf-label');
-    refs.shelfZone = get('shelf-zone');
-    refs.sortButton = root.querySelector('[data-act="sort"]');
-    refs.sortHint = root.querySelector('#wbv-sort-hint');
-    refs.importFile = get('import-file');
-    refs.groupStrip = get('group-strip');
-    refs.modeBtn = get('mode-btn');
-    refs.originalBtn = get('original-btn');
-    refs.readerMini = get('reader-mini');
-    refs.readerName = get('reader-name');
-    refs.readerTitle = get('reader-title');
-    refs.readerMeta = get('reader-meta');
-    refs.tocCount = get('toc-count');
-    refs.tocSearch = get('toc-search');
-    refs.tocGroups = get('toc-groups');
-    refs.tocList = get('toc-list');
-    refs.coverFile = get('cover-file');
-}
-
-function wireEvents() {
-    root.addEventListener('click', onRootClick);
-    root.addEventListener('input', onRootInput);
-    root.addEventListener('change', onRootChange);
-    root.addEventListener('pointerdown', startSortPress);
-    root.addEventListener('contextmenu', (event) => {
-        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
-    });
-    root.addEventListener('dragstart', (event) => {
-        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
-    });
-    root.addEventListener('keydown', (event) => {
-        if (state.sorting && event.altKey && event.target.matches('[data-book]') && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
-            event.preventDefault();
-            const name = event.target.dataset.book;
-            const index = currentList().findIndex((book) => book.name === name);
-            if (moveVisibleBook(name, index + (event.key === 'ArrowLeft' ? -1 : 1))) {
-                findSortBook(name)?.focus();
-            }
-        }
-        if (event.key === 'Enter' && event.target === refs.shelfSearch && !state.sorting) {
-            event.preventDefault();
-            const first = currentList()[0];
-            if (first) selectBook(first.name);
-        }
-    });
-}
-
-/* ------------------------------------------------------------------ */
-/* 数据与配色                                                          */
-/* ------------------------------------------------------------------ */
-
-function ensureColors() {
-    let changed = false;
-    for (const book of state.books) {
-        if (!state.colors[book.name]) {
-            state.colors[book.name] = { locked: false };
-            changed = true;
-        }
-    }
-    if (changed && !writeJson(KEYS.colors, state.colors)) {
-        toast('配色保存失败，可能是浏览器存储已满');
-    }
+#wbv-root .wbv-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+#wbv-root .wbv-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 27px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: 11.5px;
+    letter-spacing: 0.03em;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1);
+    transition: background 0.16s ease, transform 0.16s ease, color 0.16s ease;
+}
+
+#wbv-root .wbv-chip:hover {
+    background: var(--wbv-s4);
+    color: var(--wbv-ink);
+    transform: translateY(-1px);
+}
+
+#wbv-root .wbv-chip.active {
+    background: linear-gradient(160deg, var(--wbv-a1), var(--wbv-a2));
+    border-color: var(--wbv-a3);
+    color: var(--wbv-ink);
+    font-weight: 600;
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 6px 16px -12px var(--wbv-a2);
+}
+
+/* ---------- 分组长条 ---------- */
+
+#wbv-root .wbv-group-strip {
+    display: none;
+    gap: 6px;
+    margin: 0 0 9px;
+    padding: 2px 1px 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+#wbv-root .wbv-group-strip.show {
+    display: flex;
+}
+
+#wbv-root .wbv-group-strip::-webkit-scrollbar {
+    display: none;
+}
+
+#wbv-root .wbv-group-chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 25px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 11px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    white-space: nowrap;
+}
+
+#wbv-root .wbv-group-chip.active {
+    color: var(--wbv-ink);
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+    font-weight: 600;
+}
+
+#wbv-root .wbv-group-chip small {
+    font-size: 10px;
+    opacity: 0.62;
+}
+
+/* ---------- 书架 ---------- */
+
+#wbv-root .wbv-shelf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 3px 1px 7px;
+}
+
+#wbv-root .wbv-shelf-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--wbv-ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-pager {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+#wbv-root .wbv-pager button {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--wbv-ink-3);
+    font-size: 15px;
+    background: var(--wbv-s1);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-pager button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+#wbv-root .wbv-shelf-board {
+    position: relative;
+    margin: 0 -2px;
+    padding: 12px 5px 0;
+    border-radius: 16px;
+    background:
+        radial-gradient(100% 120% at 50% 0%, var(--wbv-h1), transparent 64%),
+        linear-gradient(180deg, var(--wbv-s2), var(--wbv-s1));
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1);
+    overflow: hidden;
+}
+
+#wbv-root .wbv-shelf-board::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0.5;
+    background-image: repeating-linear-gradient(90deg, var(--wbv-h1) 0 1px, transparent 1px 9px);
+    mask-image: linear-gradient(180deg, transparent, #000 70%);
+    -webkit-mask-image: linear-gradient(180deg, transparent, #000 70%);
+}
+
+#wbv-root .wbv-shelf-row {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 5px;
+    min-height: 162px;
+    padding: 9px 3px 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+}
+
+#wbv-root .wbv-shelf-row::-webkit-scrollbar {
+    display: none;
+}
+
+#wbv-root .wbv-shelf-plank {
+    position: relative;
+    height: 24px;
+    margin: 0 1px -1px;
+    border-radius: 3px 3px 12px 12px;
+    /* 一块压出来的玻璃板：顶面亮、板体透、底边收暗 */
+    background:
+        /* 顶面镜面反光：深色主题最明显 */
+        linear-gradient(180deg, var(--wbv-gl4) 0, var(--wbv-gl2) 6%, transparent 17%),
+        /* 板体用文字色的极低透明度：深色主题泛白、浅色主题泛灰，两边都浮得起来 */
+        linear-gradient(180deg, var(--wbv-h1) 0, var(--wbv-h1) 58%, var(--wbv-h2) 100%),
+        var(--wbv-s1);
+    border: 1px solid var(--wbv-h2);
+    border-top-color: var(--wbv-h3);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-gl3),
+        inset 0 -1px 0 var(--wbv-h3),
+        inset 0 -12px 14px -14px var(--wbv-sh3),
+        0 10px 18px -13px var(--wbv-sh2);
+    backdrop-filter: blur(12px) saturate(1.25);
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
+    overflow: hidden;
+}
+
+/* 玻璃棱：顶面被灯扫亮的那一道，带一点柔光 */
+#wbv-root .wbv-shelf-plank::before {
+    content: '';
+    position: absolute;
+    left: 2%;
+    right: 2%;
+    top: 0;
+    height: 7px;
+    pointer-events: none;
+    background: linear-gradient(180deg, var(--wbv-gl3), transparent);
+    filter: blur(0.5px);
+}
+
+/* 板体内部的斜向反光 + 前立面暗边，撑出厚度 */
+#wbv-root .wbv-shelf-plank::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        /* 前立面：底部压暗一条，像玻璃的切口 */
+        linear-gradient(180deg, transparent 62%, var(--wbv-sh1) 100%),
+        /* 两道斜向反光，像光从侧面穿过玻璃 */
+        linear-gradient(104deg, transparent 4%, var(--wbv-gl2) 20%, transparent 34%, transparent 56%, var(--wbv-gl1) 70%, transparent 86%);
+    opacity: 0.9;
+}
+
+#wbv-root .wbv-spine {
+    position: relative;
+    flex: 0 0 auto;
+    width: var(--w, 29px);
+    height: var(--h, 132px);
+    border-radius: 5px 8px 8px 5px;
+    transform-origin: bottom center;
+    background:
+        linear-gradient(90deg, var(--wbv-gl3), transparent 16%, var(--wbv-sh1) 78%, var(--wbv-sh2)),
+        linear-gradient(180deg, var(--wbv-c, var(--wbv-accent)), var(--wbv-c2, var(--wbv-a4)));
+    border: 1px solid var(--wbv-gl1);
+    box-shadow:
+        0 16px 20px -15px var(--wbv-sh2),
+        inset -4px 0 7px var(--wbv-sh1),
+        inset 4px 0 8px var(--wbv-gl2);
+    transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.3, 1), box-shadow 0.24s ease, filter 0.24s ease;
+    cursor: pointer;
+}
+
+#wbv-root .wbv-spine::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    right: 2px;
+    top: 7px;
+    height: 1px;
+    border-radius: 2px;
+    background: var(--wbv-gl3);
+    box-shadow: 0 3px 0 var(--wbv-gl1);
+}
+
+#wbv-root .wbv-spine::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    right: 3px;
+    bottom: 9px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--wbv-gl2);
+    box-shadow: 0 2px 0 var(--wbv-sh1);
+}
+
+#wbv-root .wbv-spine:hover {
+    transform: translateY(-7px) rotate(-1.2deg);
+    box-shadow:
+        0 22px 25px -16px var(--wbv-sh2),
+        inset -4px 0 7px var(--wbv-sh1),
+        inset 4px 0 8px var(--wbv-gl2);
+}
+
+#wbv-root .wbv-spine.is-active {
+    transform: translateY(-13px);
+    filter: saturate(1.03);
+    box-shadow:
+        0 26px 30px -18px var(--wbv-sh3),
+        0 0 0 1px var(--wbv-a3),
+        0 0 22px -4px var(--wbv-a2),
+        inset -4px 0 7px var(--wbv-sh1),
+        inset 4px 0 8px var(--wbv-gl2);
+}
+
+#wbv-root .wbv-spine-title {
+    position: absolute;
+    top: 22px;
+    left: 50%;
+    transform: translateX(-50%);
+    max-height: calc(var(--h, 132px) - 48px);
+    max-width: calc(var(--w, 29px) - 4px);
+    writing-mode: vertical-rl;
+    text-orientation: mixed;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    line-height: 1.25;
+    color: var(--wbv-spine-ink, var(--wbv-ink));
+    opacity: 0.82;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+#wbv-root .wbv-side-dot {
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    border: 1px solid rgba(15, 23, 21, 0.8);
+    border-radius: 50%;
+    pointer-events: none;
+}
+
+#wbv-root .wbv-spine-dot {
+    position: absolute;
+    transform: translateX(-50%);
+    top: 11px;
+    left: 50%;
+    z-index: 3;
+}
+
+#wbv-root .wbv-side-dot.on {
+    background: #8dffcb;
+    box-shadow: 0 0 0 1px rgba(204, 255, 234, 0.7), 0 0 7px #42e4a2;
+}
+
+#wbv-root .wbv-side-dot.off {
+    background: #555c59;
+    box-shadow: 0 0 0 1px rgba(235, 240, 237, 0.25);
+}
+
+/* ---------- 网格书模 ---------- */
+
+#wbv-root .wbv-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 160px));
+    justify-content: center;
+    gap: 18px;
+    padding: 14px 10px 12px;
+    border-radius: 16px;
+    background:
+        radial-gradient(100% 120% at 50% 0%, var(--wbv-s2), transparent 66%),
+        linear-gradient(180deg, var(--wbv-s2), var(--wbv-s1));
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-bookcard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 3px 1px 5px;
+    border-radius: 13px;
+}
+
+#wbv-root .wbv-bookcard:focus-visible {
+    outline: 2px solid var(--wbv-a4);
+    outline-offset: 2px;
+}
+
+#wbv-root .wbv-face {
+    width: 100%;
+    --wbv-book-radius: 4px 8px 8px 4px;
+    box-shadow:
+        0 16px 24px -16px var(--wbv-sh2),
+        0 2px 3px var(--wbv-sh1);
+    transform-origin: left center;
+}
+
+.wbv-book-front {
+    position: relative;
+    display: block;
+    min-width: 0;
+    aspect-ratio: var(--wbv-book-ratio);
+    border-radius: var(--wbv-book-radius, 4px 8px 8px 4px);
+    isolation: isolate;
+}
+
+.wbv-book-cover {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: inherit;
+    background-color: var(--wbv-c, var(--wbv-accent));
+    background-image: var(--wbv-cover, none);
+    /* 旧封面换比例时只改变留边，不拉伸、重新裁切或写回原图。 */
+    background-size: contain;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
+.wbv-book-front[data-book-model='paperback'] .wbv-book-cover {
+    inset: 0.75% 1.5% 0.75% 0;
+    border-radius: 2px 3px 3px 2px;
+    box-shadow: inset 0 0 0 1px rgba(31, 26, 23, 0.22);
+}
+
+.wbv-book-front[data-book-model='paperback'] {
+    background: linear-gradient(90deg, #c8b9a0, #f8f3e5);
+    border-radius: 2px 4px 4px 2px;
+}
+
+.wbv-book-front[data-book-model='paperback'] .wbv-book-cover::after,
+.wbv-book-front[data-book-model='hardcover'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(90deg, rgba(24, 20, 18, 0.3), transparent 7%);
+    pointer-events: none;
+}
+
+.wbv-book-front[data-book-model='hardcover']::before {
+    content: '';
+    position: absolute;
+    inset: 3.75% 0 0.75% 5%;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--wbv-c, var(--wbv-accent)) 61%, #201c20);
+    z-index: -2;
+}
+
+.wbv-book-front[data-book-model='hardcover'] .wbv-book-cover {
+    inset: 0 11% 11% 0;
+    box-shadow: 1px 1px 2px rgba(25, 19, 15, 0.44), inset 0 0 0 1px rgba(25, 19, 15, 0.3);
+}
+
+.wbv-book-front[data-book-model='hardcover']::after {
+    content: '';
+    position: absolute;
+    inset: 8% 1.5% 3.5% 8%;
+    border-radius: 0 2px 2px 0;
+    background: repeating-linear-gradient(90deg, #f1e8d2 0 1px, #cbbb9e 1px 2px);
+    z-index: -1;
+}
+
+.wbv-book-front[data-book-model='cloth'] .wbv-book-cover::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 12%;
+    background:
+        repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.13) 0 1px, transparent 1px 2px),
+        repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 3px),
+        color-mix(in srgb, var(--wbv-c, var(--wbv-accent)) 65%, #29211e);
+}
+
+.wbv-book-front[data-book-model='cloth'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 4% 5% 4% 17%;
+    border: 1px solid rgba(218, 178, 99, 0.85);
+    border-radius: 1px;
+}
+
+.wbv-book-front[data-book-model='stitched'] .wbv-book-cover {
+    border-radius: 1px 3px 3px 1px;
+    box-shadow: inset 0 0 0 1px rgba(85, 58, 37, 0.37), 1px 1px #aa9576;
+}
+
+#wbv-root .wbv-bookcard.is-open .wbv-face {
+    transform: perspective(1400px) rotateY(-7deg) rotateX(1.5deg);
+    box-shadow:
+        0 22px 30px -18px var(--wbv-sh2),
+        0 3px 4px var(--wbv-sh1);
+}
+
+#wbv-root .wbv-bookcard.is-active .wbv-face {
+    outline: 2px solid var(--wbv-a4);
+    outline-offset: 1px;
+}
+
+#wbv-root .wbv-face[data-book-model='classic'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(105deg, var(--wbv-s2), transparent 32%, transparent 72%, var(--wbv-sh1));
+}
+
+.wbv-book-model,
+.wbv-book-decoration {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.wbv-book-model {
+    mix-blend-mode: multiply;
+}
+
+#wbv-root .wbv-book-caption {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    width: 100%;
+}
+
+#wbv-root .wbv-book-label {
+    width: 100%;
+    text-align: center;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--wbv-ink);
+    line-height: 1.25;
+    word-break: break-all;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* ---------- 选中详情 ---------- */
+
+#wbv-root .wbv-detail {
+    display: flex;
+    gap: 11px;
+    align-items: center;
+    margin-top: 10px;
+    padding: 10px;
+    border-radius: 16px;
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1);
+}
+
+#wbv-root .wbv-mini {
+    flex: 0 0 auto;
+    width: 54px;
+    --wbv-book-radius: 3px 6px 6px 3px;
+    box-shadow: 0 10px 16px -11px var(--wbv-sh2);
+    transform: perspective(420px) rotateY(-8deg);
+}
+
+#wbv-root .wbv-detail-body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+#wbv-root .wbv-detail-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-detail-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-binding-modes {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#wbv-root .wbv-binding-details {
+    display: grid;
+    gap: 2px;
+    margin-top: 4px;
+    color: var(--wbv-ink-3);
+    font-size: 10.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+#wbv-root .wbv-detail-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 5px;
+}
+
+#wbv-root .wbv-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 19px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-detail-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+#wbv-root .wbv-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 9px;
+    font-size: 11.5px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1);
+    transition: transform 0.16s ease, background 0.16s ease;
+}
+
+#wbv-root .wbv-btn:hover {
+    transform: translateY(-1px);
+    background: var(--wbv-s5);
+}
+
+/* 「跟随主题」当前已生效时的样子：不再可点，但看得出是选中态 */
+#wbv-root .wbv-btn.is-on {
+    color: var(--wbv-ink);
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+    font-weight: 600;
+}
+
+#wbv-root .wbv-btn[disabled] {
+    cursor: default;
+    transform: none;
+}
+
+#wbv-root .wbv-btn.primary {
+    color: var(--wbv-ink);
+    font-weight: 600;
+    background: linear-gradient(160deg, var(--wbv-a1), var(--wbv-a2));
+    border-color: var(--wbv-a3);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 8px 16px -14px var(--wbv-a2);
+}
+
+#wbv-root .wbv-empty {
+    padding: 28px 14px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--wbv-ink-3);
+    letter-spacing: 0.03em;
+}
+
+/* ---------- 阅读视图 ---------- */
+
+#wbv-root .wbv-reader {
+    display: none;
+}
+
+#WorldInfo.wbv-reading #wbv-root .wbv-hero,
+#preview-drawer.wbv-reading #wbv-root .wbv-hero {
+    display: none;
+}
+
+#WorldInfo.wbv-reading #wbv-root .wbv-reader,
+#preview-drawer.wbv-reading #wbv-root .wbv-reader {
+    display: block;
+}
+
+#wbv-root .wbv-reader-head {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 9px;
+}
+
+#wbv-root .wbv-reader-back {
+    flex: 0 0 auto;
+    height: 27px;
+    padding: 0 10px 0 7px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-reader-book {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+
+#wbv-root .wbv-reader-mini {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: calc(26px * 7 / 5);
+    flex: 0 0 auto;
+}
+
+#wbv-root .wbv-reader-mini .wbv-book-front {
+    /* 书模缩放在原有槽位内，标题、返回和刷新按钮不挪位。 */
+    width: min(100%, calc(26px * 7 / 5 * var(--wbv-book-shape)));
+    --wbv-book-radius: 2px 4px 4px 2px;
+    box-shadow: 0 5px 8px -6px var(--wbv-sh2);
+}
+
+#wbv-root .wbv-reader-name {
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-reader-name small {
+    display: block;
+    font-size: 9.5px;
+    font-weight: 400;
+    color: var(--wbv-ink-3);
+    letter-spacing: 0.03em;
+}
+
+#wbv-root .wbv-reader-refresh {
+    flex: 0 0 auto;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--wbv-ink-3);
+    font-size: 15px;
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-openbook {
+    position: relative;
+    padding: 12px 11px 13px;
+    border-radius: 18px 18px 20px 20px;
+    background:
+        radial-gradient(120% 110% at 50% 0%, var(--wbv-h1), transparent 60%),
+        linear-gradient(180deg, var(--wbv-s4), var(--wbv-s2));
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        inset 0 -12px 24px -20px var(--wbv-sh1),
+        0 20px 40px -34px var(--wbv-sh2);
+}
+
+#wbv-root .wbv-toc-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+}
+
+#wbv-root .wbv-toc-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    color: var(--wbv-ink);
+}
+
+#wbv-root .wbv-toc-count {
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-toc-search {
+    width: 100%;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--wbv-h2);
+    background: var(--wbv-s2);
+    outline: 0;
+    font-size: 11.5px;
+    box-shadow: inset 0 1px 0 var(--wbv-h2);
+}
+
+#wbv-root .wbv-toc-search::placeholder {
+    color: var(--wbv-ink-4);
+}
+
+#wbv-root .wbv-toc-groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin: 7px 0 2px;
+}
+
+#wbv-root .wbv-toc-group {
+    height: 22px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-size: 10px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-toc-group.active {
+    color: var(--wbv-ink);
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+    font-weight: 600;
+}
+
+#wbv-root .wbv-toc-section {
+    margin-top: 8px;
+}
+
+#wbv-root .wbv-toc-section > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 1px;
+    list-style: none;
+    cursor: pointer;
+    font-size: 10.5px;
+    letter-spacing: 0.06em;
+    color: var(--wbv-ink-3);
+    user-select: none;
+}
+
+#wbv-root .wbv-toc-section > summary::-webkit-details-marker {
+    display: none;
+}
+
+#wbv-root .wbv-toc-section > summary::before {
+    content: '';
+    width: 5px;
+    height: 5px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.18s ease;
+    margin-right: 2px;
+}
+
+#wbv-root .wbv-toc-section[open] > summary::before {
+    transform: rotate(45deg) translateY(-1px);
+}
+
+#wbv-root .wbv-toc-section > summary b {
+    font-weight: 600;
+    color: var(--wbv-ink-2);
+}
+
+#wbv-root .wbv-toc-section .wbv-toc-hint {
+    margin-left: auto;
+    font-size: 9px;
+    color: var(--wbv-ink-4);
+    letter-spacing: 0;
+}
+
+#wbv-root .wbv-toc-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 38px;
+    padding: 5px 7px;
+    margin-bottom: 4px;
+    border-radius: 10px;
+    text-align: left;
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    transition: background 0.16s ease, transform 0.16s ease;
+}
+
+#wbv-root .wbv-toc-row:hover {
+    background: var(--wbv-s4);
+    transform: translateX(1px);
+}
+
+#wbv-root .wbv-toc-row.is-off {
+    opacity: 0.66;
+}
+
+#wbv-root .wbv-toc-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 0;
+}
+
+#wbv-root .wbv-toc-dot {
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--wbv-accent);
+    box-shadow: 0 0 0 3px var(--wbv-a1);
+}
+
+#wbv-root .wbv-toc-row.is-off .wbv-toc-dot {
+    background: var(--wbv-ink-4);
+    box-shadow: 0 0 0 3px var(--wbv-h1);
+}
+
+#wbv-root .wbv-toc-text {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+#wbv-root .wbv-toc-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--wbv-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-toc-keys {
+    font-size: 9.5px;
+    color: var(--wbv-ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-toc-badge {
+    flex: 0 0 auto;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    font-size: 9px;
+    color: var(--wbv-ink-3);
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
+    white-space: nowrap;
+}
+
+#wbv-root .wbv-toc-badge.constant {
+    color: var(--wbv-ink);
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+}
+
+#wbv-root .wbv-toc-tag {
+    flex: 0 0 auto;
+    max-width: 64px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 9px;
+    color: var(--wbv-ink-3);
+    background: var(--wbv-s1);
+    border: 1px solid var(--wbv-h2);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+#wbv-root .wbv-toc-tag.has-tag {
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border-color: var(--wbv-h2);
+}
+
+#wbv-root .wbv-toc-switch {
+    flex: 0 0 auto;
+    width: 30px;
+    height: 18px;
+    border-radius: 999px;
+    position: relative;
+    background: var(--wbv-h3);
+    transition: background 0.18s ease;
+}
+
+#wbv-root .wbv-toc-switch::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--wbv-ink);
+    box-shadow: 0 1px 3px var(--wbv-sh1);
+    transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+#wbv-root .wbv-toc-row:not(.is-off) .wbv-toc-switch {
+    background: var(--wbv-a4);
+}
+
+#wbv-root .wbv-toc-row:not(.is-off) .wbv-toc-switch::after {
+    transform: translateX(12px);
+}
+
+#wbv-root .wbv-reader-empty {
+    padding: 18px 10px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-page-hint {
+    margin: 9px 0 0;
+    font-size: 10px;
+    color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-page-jump {
+    display: block;
+    width: 100%;
+    min-height: 36px;
+    margin-top: 7px;
+    padding: 7px 9px;
+    border: 1px dashed var(--wbv-a3);
+    border-radius: 11px;
+    color: var(--wbv-ink);
+    background: var(--wbv-s1);
+    font-size: 12px;
+}
+
+#wbv-root .wbv-page-jump:hover:not(:disabled) {
+    background: var(--wbv-a1);
+}
+
+#wbv-root .wbv-page-jump:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+.wbv-group-modal .wbv-group-pane {
+    margin: 12px 0;
+    padding: 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 12px;
+}
+
+.wbv-group-modal .wbv-group-pane h4 {
+    margin: 0 0 6px;
+    font-size: 13px;
+}
+
+.wbv-group-modal .wbv-group-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    margin-bottom: 7px;
+}
+
+.wbv-group-modal .wbv-group-form input[type='text'] {
+    margin: 0;
+}
+
+.wbv-group-modal .wbv-choice-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 4px 8px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+}
+
+.wbv-group-modal .wbv-choice-strip p {
+    margin: 0;
+}
+
+.wbv-group-modal .wbv-choice-chip,
+.wbv-group-modal .wbv-group-admin-chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    min-height: 34px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 999px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s3);
+    font-size: 12px;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.wbv-group-modal .wbv-choice-chip[aria-pressed='true'] {
+    border-color: var(--wbv-ink);
+    color: var(--wbv-tint);
+    background: var(--wbv-ink);
+    font-weight: 600;
+}
+
+.wbv-group-modal .wbv-group-admin-chip {
+    gap: 4px;
+    padding-right: 3px;
+}
+
+.wbv-group-modal .wbv-group-admin-chip button {
+    flex: 0 0 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: var(--wbv-ink);
+    background: var(--wbv-s1);
+    font-size: 16px;
+}
+
+.wbv-group-modal .wbv-group-confirm:not([hidden]) {
+    margin-top: 6px;
+    padding: 8px;
+    border: 1px dashed var(--wbv-h2);
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+
+.wbv-group-modal .wbv-group-error {
+    color: var(--wbv-ink);
+    font-weight: 600;
+}
+
+/* ---------- 阅读模式：彻底隐藏原版条目表单 ---------- */
+
+#WorldInfo.wbv-reading #wiTopBlock,
+#preview-drawer.wbv-reading #wiTopBlock {
+    display: none !important;
+}
+
+#WorldInfo.wbv-active #world_popup,
+#preview-drawer.wbv-active #world_popup {
+    display: none !important;
+}
+
+/* ---------- 原版模式：彻底恢复原版，只留一个回书架的胶囊 ---------- */
+
+#WorldInfo.wbv-original #wbv-root,
+#preview-drawer.wbv-original #wbv-root {
+    display: none !important;
+}
+
+#WorldInfo.wbv-original #world_popup,
+#preview-drawer.wbv-original #world_popup {
+    display: block !important;
+}
+
+.wbv-back-shelf {
+    display: none;
+}
+
+#WorldInfo.wbv-original > .wbv-back-shelf,
+#preview-drawer.wbv-original > .wbv-back-shelf {
+    display: inline-flex;
+    position: fixed;
+    top: 46px;
+    right: 12px;
+    z-index: 60;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    background: var(--SmartThemeBlurTintColor, rgba(40, 40, 44, 0.92));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 8px 18px -8px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    cursor: pointer;
+}
+
+#WorldInfo.wbv-original > .wbv-back-shelf:hover,
+#preview-drawer.wbv-original > .wbv-back-shelf:hover {
+    filter: brightness(1.12);
+}
+
+/* ---------- 条目就地编辑器 ---------- */
+
+#wbv-root .wbv-toc-row.is-open {
+    background: var(--wbv-a1);
+    border-color: var(--wbv-a3);
+}
+
+#wbv-root .wbv-entry-editor {
+    margin: 2px 2px 10px;
+    padding: 8px;
+    border-radius: 14px;
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+#wbv-root .wbv-ef-heading,
+#wbv-root .wbv-ef-placement,
+#wbv-root .wbv-ef-grid {
+    display: grid;
+    gap: 5px 7px;
+}
+
+#wbv-root .wbv-ef-heading {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+}
+
+#wbv-root .wbv-ef-placement {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+#wbv-root .wbv-ef-placement.is-depth {
+    grid-template-columns: minmax(0, 1fr) minmax(48px, 0.32fr) minmax(58px, 0.38fr);
+}
+
+#wbv-root .wbv-ef-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#wbv-root .wbv-ef {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.2;
+    color: var(--wbv-ink-2);
+}
+
+#wbv-root .wbv-ef[hidden] {
+    display: none;
+}
+
+#wbv-root .wbv-ef input,
+#wbv-root .wbv-ef select,
+#wbv-root .wbv-ef textarea {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    box-sizing: border-box;
+    padding: 4px 6px;
+    border-radius: 7px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--wbv-ink);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-ef input,
+#wbv-root .wbv-ef select {
+    min-height: 28px;
+}
+
+#wbv-root .wbv-ef input:focus,
+#wbv-root .wbv-ef select:focus,
+#wbv-root .wbv-ef textarea:focus {
+    outline: 2px solid var(--wbv-a2);
+    outline-offset: 0;
+}
+
+#wbv-root .wbv-ef textarea {
+    resize: vertical;
+    line-height: 1.32;
+}
+
+#wbv-root .wbv-ef-uid {
+    margin-inline-start: 4px;
+    color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-ef-more {
+    min-width: 0;
+    border-top: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-ef-more > summary {
+    padding: 6px 1px;
+    color: var(--wbv-ink);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    cursor: pointer;
+}
+
+#wbv-root .wbv-ef-more > summary:focus-visible,
+#wbv-root .wbv-ef-chip:focus-within {
+    outline: 2px solid var(--wbv-a3);
+    outline-offset: 1px;
+}
+
+#wbv-root .wbv-ef-more[open] .wbv-ef-more-body {
+    display: grid;
+    gap: 6px;
+    padding: 2px 0 5px;
+}
+
+#wbv-root .wbv-ef-quick-switches,
+#wbv-root .wbv-ef-switches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+#wbv-root .wbv-ef-chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.2;
+    white-space: nowrap;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    cursor: pointer;
+    user-select: none;
+}
+
+#wbv-root .wbv-ef-quick-switches .wbv-ef-chip {
+    min-height: 28px;
+}
+
+#wbv-root .wbv-ef-chip input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+}
+
+#wbv-root .wbv-ef-chip::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--wbv-ink-3);
+    border-radius: 50%;
+}
+
+#wbv-root .wbv-ef-chip.is-on {
+    color: var(--wbv-ink);
+    background: var(--wbv-a1);
+    border-color: var(--wbv-a3);
+}
+
+#wbv-root .wbv-ef-chip.is-on::before {
+    background: var(--wbv-accent);
+    border-color: var(--wbv-accent);
+}
+
+#wbv-root .wbv-ef-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+}
+
+#wbv-root .wbv-ef-dirty-hint {
+    display: none;
+    margin-right: auto;
+    font-size: 10px;
+    color: var(--wbv-accent);
+}
+
+#wbv-root .wbv-entry-editor.is-dirty .wbv-ef-dirty-hint {
+    display: inline;
+}
+
+#wbv-root .wbv-entry-editor.is-dirty [data-act='save-entry'] {
+    box-shadow: 0 0 0 2px var(--wbv-a2);
+}
+
+#wbv-root .wbv-btn.danger {
+    color: #e26d6d;
+    border-color: color-mix(in srgb, #e26d6d 45%, transparent);
+}
+
+/* 弹窗里的危险确认按钮（删除条目） */
+.wbv-modal .wbv-modal-actions .is-danger {
+    background: color-mix(in srgb, #d64545 30%, transparent);
+    border-color: color-mix(in srgb, #d64545 65%, transparent);
+    color: #f6c1c1;
+}
+
+/* ---------- 弹窗、提示和拖动预览层 ---------- */
+
+#wbv-portal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    z-index: 100000;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+#wbv-portal > * {
+    pointer-events: auto;
+}
+
+/* ---------- 屏幕居中弹窗 ---------- */
+
+#wbv-portal > .wbv-modal {
+    position: fixed;
+    inset: 0;
+    box-sizing: border-box;
+    margin: auto;
+    width: min(calc(100% - 24px), 420px);
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 16px;
+    border-radius: 20px;
+    color: var(--wbv-ink);
+    font-size: 13px;
+    line-height: 1.45;
+    background: linear-gradient(160deg, var(--wbv-s6), var(--wbv-tint));
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 30px 60px -30px var(--wbv-sh3);
+    animation: wbv-pop 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+    font-family: inherit;
+    backdrop-filter: blur(18px) saturate(1.1);
+    -webkit-backdrop-filter: blur(18px) saturate(1.1);
+}
+
+#wbv-portal > .wbv-modal::backdrop {
+    background: rgba(0, 0, 0, 0.48);
+}
+
+.wbv-modal *,
+.wbv-modal *::before,
+.wbv-modal *::after {
+    box-sizing: border-box;
+}
+
+.wbv-modal button,
+.wbv-modal input {
+    font-family: inherit;
+    color: inherit;
+}
+
+.wbv-modal button {
+    cursor: pointer;
+}
+
+.wbv-modal button:focus-visible,
+.wbv-modal input:focus-visible {
+    outline: 2px solid var(--wbv-a3);
+    outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #wbv-portal > .wbv-modal {
+        animation: none;
+    }
+}
+
+@keyframes wbv-pop {
+    from {
+        opacity: 0;
+        transform: translateY(8px) scale(0.98);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.wbv-modal h3 {
+    margin: 0 0 4px;
+    font-size: 15px;
+    letter-spacing: 0.03em;
+}
+
+.wbv-modal p {
+    margin: 0 0 10px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--wbv-ink-3);
+}
+
+.wbv-modal input[type='text'] {
+    width: 100%;
+    height: 36px;
+    padding: 0 11px;
+    margin: 2px 0 12px;
+    border-radius: 10px;
+    border: 1px solid var(--wbv-h2);
+    background: var(--wbv-s3);
+    outline: 0;
+    font-size: 13px;
+    color: var(--wbv-ink);
+}
+
+.wbv-modal input[type='text']:focus {
+    border-color: var(--wbv-a3);
+    box-shadow: 0 0 0 3px var(--wbv-a1);
+}
+
+.wbv-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 7px;
+}
+
+.wbv-modal-actions button {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 9px;
+    font-size: 12px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
 }
 
-/**
- * 一本书的档位：按它在当前这一层的排位，把 8 档明度从浅到深铺满整排，
- * 于是同一层里的书一定深浅不同，且从左到右自然过渡。
- */
-function rampIndexFor(name, slice) {
-    const steps = themePalette().length;
-    const list = slice || state.lastSlice || currentList();
-    const pos = list.findIndex((book) => book.name === name);
-    if (pos < 0) return hashString(name) % steps;
-    if (list.length <= 1) return 0;
-    return Math.round((pos / (list.length - 1)) * (steps - 1));
+.wbv-modal-actions button.primary {
+    /* 实心主按钮：墨色底 + 面板色字，黑白主题和彩色主题都不会糊在一起 */
+    color: var(--wbv-tint);
+    font-weight: 600;
+    background: var(--wbv-ink);
+    border-color: var(--wbv-ink);
 }
 
-function paletteOf(name, slice) {
-    const list = themePalette();
-    return list[rampIndexFor(name, slice)] || list[0];
+.wbv-color-form [hidden] {
+    display: none;
 }
 
-function spineColor(name, slice) {
-    if (Object.hasOwn(state.spines, name)) return state.spines[name];
-    return paletteOf(name, slice).base;
+.wbv-color-form .wbv-color-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    margin-bottom: 6px;
+    padding: 4px 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 10px;
+    background: var(--wbv-s3);
+    cursor: pointer;
 }
 
-function spineDeep(name, slice) {
-    if (Object.hasOwn(state.spines, name)) return shade(state.spines[name], -12);
-    return paletteOf(name, slice).deep;
+.wbv-color-form .wbv-color-field {
+    display: grid;
+    grid-template-columns: auto 44px minmax(0, 1fr);
+    gap: 9px;
+    min-height: 52px;
+    margin-bottom: 0;
 }
 
-function customCoverColor(name) {
-    const color = Object.hasOwn(state.colors, name) ? state.colors[name]?.coverColor : null;
-    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : null;
+.wbv-color-form input[type='color'] {
+    width: 44px;
+    height: 34px;
+    margin: 0;
+    padding: 2px;
+    cursor: pointer;
 }
 
-function coverColor(name, slice) {
-    return customCoverColor(name) || paletteOf(name, slice).base;
+.wbv-modal .wbv-color-form .wbv-color-code {
+    width: 100%;
+    min-width: 0;
+    height: 34px;
+    margin: 0;
+    padding: 0 9px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 8px;
+    background: var(--wbv-s2);
+    color: var(--wbv-ink);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
+.wbv-color-form .wbv-color-code[aria-invalid='true'] {
+    border-color: var(--warning, #e67f7f);
 }
+
+.wbv-color-form .wbv-color-error {
+    margin: 5px 0 0;
+    color: var(--warning, #e67f7f);
+    font-size: 10.5px;
+}
+
+.wbv-color-form input[type='checkbox'] {
+    appearance: auto;
+    -webkit-appearance: auto;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+}
+
+.wbv-color-form .wbv-modal-actions {
+    margin-top: 12px;
+}
+
+.wbv-color-form .wbv-modal-actions button {
+    height: 40px;
+}
+
+.wbv-color-form .wbv-modal-actions button:disabled,
+.wbv-color-form .wbv-palette-save-row button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.wbv-color-form .wbv-palette-save-row {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: 9px;
+}
+
+.wbv-color-form .wbv-palette-save-row .wbv-btn {
+    height: 34px;
+}
+
+.wbv-color-form .wbv-saved-palettes {
+    margin-top: 11px;
+}
+
+.wbv-color-form .wbv-saved-palettes-heading {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 3px;
+    color: var(--wbv-ink-2);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.wbv-color-form .wbv-saved-palettes-heading small {
+    color: var(--wbv-ink-4);
+    font-size: 9px;
+    font-weight: 400;
+    text-align: right;
+}
+
+.wbv-color-form .wbv-palette-list {
+    display: flex;
+    gap: 8px;
+    min-height: 86px;
+    padding: 9px 3px 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-inline: contain;
+    scrollbar-width: thin;
+}
+
+.wbv-color-form .wbv-palette-item {
+    position: relative;
+    flex: 0 0 72px;
+    min-height: 72px;
+}
+
+.wbv-color-form .wbv-palette-select {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 72px;
+    height: 72px;
+    padding: 8px 4px 4px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 11px;
+    background: var(--wbv-s2);
+    transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+
+.wbv-color-form .wbv-palette-select:hover {
+    transform: translateY(-1px);
+    background: var(--wbv-s4);
+    border-color: var(--wbv-a3);
+}
 
-function coverImage(name) {
-    const cover = coverOf(name);
-    if (!cover) return '';
-    const color = customCoverColor(name);
-    const tint = color ? `linear-gradient(${color}66, ${color}66), ` : '';
-    return `${tint}url('${cover}')`;
+.wbv-color-form .wbv-palette-swatch {
+    width: 38px;
+    height: 26px;
+    border: 1px solid var(--wbv-h3);
+    border-radius: 8px;
+    background: var(--wbv-swatch, #888);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 4px 8px -5px var(--wbv-sh2);
 }
 
-function bookModelOf(id) {
-    return BOOK_MODELS.find((model) => model.id === id) || BOOK_MODELS[0];
+.wbv-color-form .wbv-palette-code {
+    color: var(--wbv-ink-2);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 9px;
+    letter-spacing: 0.02em;
 }
 
-function bookFaceHtml(model, { className = '', color, image, children = '' } = {}) {
-    const style = `--wbv-book-ratio:${model.width} / ${model.height};--wbv-book-shape:${model.width / model.height};${color ? `--wbv-c:${color};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
-    return `<span class="wbv-book-front ${className}" data-book-model="${model.id}" style="${esc(style)}" aria-hidden="true">
-        <span class="wbv-book-cover">${model.decoration || ''}</span>${children}
-    </span>`;
+.wbv-color-form .wbv-palette-delete {
+    position: absolute;
+    top: -5px;
+    right: -4px;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 21px;
+    height: 21px;
+    padding: 0;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 50%;
+    background: var(--wbv-s6);
+    color: var(--wbv-ink-2);
+    font-size: 15px;
+    line-height: 1;
 }
 
-function bookCoverOptions(name, slice) {
-    return { color: coverColor(name, slice), image: coverImage(name) };
+.wbv-color-form .wbv-palette-delete:hover {
+    background: color-mix(in srgb, #d64545 35%, var(--wbv-s6));
+    color: var(--wbv-ink);
 }
 
-function pruneGroups() {
-    const names = new Set(state.books.map((book) => book.name));
-    const next = { __proto__: null, ...state.groups };
-    let changed = false;
-    for (const [group, members] of Object.entries(state.groups)) {
-        const list = Array.isArray(members) ? members.filter((name) => names.has(name)) : [];
-        if (!Array.isArray(members) || list.length !== members.length) {
-            next[group] = list;
-            changed = true;
-        }
-    }
-    // 空分组也是有效分组，只能在「管理分组」里显式删除。
-    if (changed && writeJson(KEYS.groups, next)) state.groups = next;
-}
-
-function loadEntryGroups() {
-    const books = Object.create(null);
-    for (const [name, stored] of Object.entries(readJson(KEYS.entryGroups, {}))) {
-        if (!stored || typeof stored !== 'object') continue;
-        // 兼容旧版 uid → 分组名称；新格式每本书有独立的分组列表和归组关系。
-        const current = Array.isArray(stored.groups) && stored.members && typeof stored.members === 'object';
-        const groups = new Set(current ? stored.groups.filter((group) => typeof group === 'string' && group) : []);
-        const members = Object.create(null);
-        for (const [uid, raw] of Object.entries(current ? stored.members : stored)) {
-            const labels = [...new Set((Array.isArray(raw) ? raw : [raw]).filter((group) => typeof group === 'string' && group))];
-            if (!labels.length) continue;
-            members[uid] = labels;
-            for (const group of labels) groups.add(group);
-        }
-        books[name] = { groups: [...groups], members };
-    }
-    return books;
+.wbv-color-form .wbv-palette-empty {
+    display: flex;
+    align-items: center;
+    min-width: 100%;
+    padding: 0 8px;
+    color: var(--wbv-ink-4);
+    font-size: 10.5px;
 }
 
-function entryGroupsOf(name) {
-    return state.entryGroups[name] ?? { groups: [], members: Object.create(null) };
+/* ---------- 书模预览 ---------- */
+
+.wbv-model-carousel {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) 36px;
+    align-items: center;
+    gap: 8px;
 }
 
-function saveEntryGroups(name, groups, members) {
-    const next = { __proto__: null, ...state.entryGroups, [name]: { groups, members } };
-    if (!writeJson(KEYS.entryGroups, next)) return false;
-    state.entryGroups = next;
-    return true;
+.wbv-model-carousel > button {
+    width: 100%;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 999px;
+    background: var(--wbv-s3);
+    font-size: 23px;
+    line-height: 1;
 }
 
-function saveBookGroups(next) {
-    if (!writeJson(KEYS.groups, next)) return false;
-    state.groups = next;
-    state.showGroups = true;
-    if (state.activeGroup && !Object.hasOwn(next, state.activeGroup)) {
-        state.activeGroup = null;
-        state.page = 0;
-    }
-    renderGroups();
-    renderShelf();
-    return true;
-}
-
-function renameVisuals(oldName, newName) {
-    if (!oldName || !newName || oldName === newName) return;
-    const move = (map) => {
-        if (map && Object.hasOwn(map, oldName)) {
-            map[newName] = map[oldName];
-            delete map[oldName];
-        }
-    };
-    move(state.colors);
-    move(state.spines);
-    move(state.covers);
-    move(state.entryGroups);
-    for (const group of Object.keys(state.groups)) {
-        const list = state.groups[group] || [];
-        state.groups[group] = list.map((name) => (name === oldName ? newName : name));
-    }
-    writeJson(KEYS.colors, state.colors);
-    writeJson(KEYS.spines, state.spines);
-    writeJson(KEYS.covers, state.covers);
-    writeJson(KEYS.entryGroups, state.entryGroups);
-    writeJson(KEYS.groups, state.groups);
-    if (state.bookOrder.includes(oldName)) {
-        state.bookOrder = state.bookOrder.filter((name) => name !== newName).map((name) => name === oldName ? newName : name);
-        if (!state.orderDirty) writeJson(KEYS.bookOrder, state.bookOrder);
-    }
+.wbv-model-carousel > button:hover {
+    background: var(--wbv-a2);
 }
 
-function bindingsFor(name) {
-    return state.bindings.get(name) ?? {
-        // 兼容旧版预览适配器。正式环境只读取原版的独立绑定字段。
-        global: Boolean(ui?.preview && state.books.find((book) => book.name === name)?.enabled),
-        characters: [],
-        currentCharacter: false,
-        chatName: '',
-    };
+.wbv-model-preview {
+    display: grid;
+    place-items: center;
+    height: clamp(135px, 39vh, 216px);
+    height: clamp(135px, 39dvh, 216px);
+    padding: 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 12px;
+    background: radial-gradient(ellipse at 50% 28%, var(--wbv-h2), var(--wbv-s2) 75%);
 }
 
-function usageIsOn(binding) {
-    return binding.global || binding.currentCharacter || Boolean(binding.chatName);
+.wbv-model-sample {
+    width: min(100%, calc(clamp(110px, 32vh, 182px) * var(--wbv-book-shape)));
+    width: min(100%, calc(clamp(110px, 32dvh, 182px) * var(--wbv-book-shape)));
+    box-shadow: 0 12px 19px -9px var(--wbv-sh3);
 }
 
-function describeBindings(binding) {
-    const modes = [];
-    if (binding.global) modes.push('全局书');
-    if (binding.characters.some((character) => character.roleBook)) modes.push('角色书');
-    if (binding.chatName) modes.push('聊天书');
-    const characters = binding.characters.map(({ name, roleBook, chatBook }) => {
-        const types = [];
-        if (roleBook) types.push('角色书');
-        if (chatBook) types.push('聊天书');
-        return `${name}（${types.join('、')}）`;
-    });
-    return {
-        modes: modes.join('、') || '未绑定',
-        characters: characters.length ? `绑定角色：${characters.join('、')}` : '',
-        chat: binding.chatName ? `当前聊天：${binding.chatName}` : '',
-    };
+.wbv-model-actions {
+    flex-wrap: wrap;
 }
 
-function refreshBindingStatus() {
-    if (!root) return;
-    if (adapter.getBindings) state.bindings = adapter.getBindings();
-    renderTop();
-    renderShelf();
-    if (state.reader.open) renderReaderHead();
+.wbv-model-info {
+    min-height: 84px;
+    margin: 10px 0 6px;
+    text-align: center;
 }
 
-function coverOf(name) {
-    return state.covers[name] || '';
+.wbv-model-info strong {
+    font-size: 14px;
 }
 
-function groupsOfBook(name) {
-    return Object.keys(state.groups).filter((group) => (state.groups[group] || []).includes(name));
+.wbv-model-info p {
+    margin: 2px 0 0;
 }
 
-function currentList() {
-    const query = state.query.trim().toLowerCase();
-    if (query) {
-        return state.books.filter((book) => book.name.toLowerCase().includes(query));
-    }
-    if (state.activeGroup) {
-        return state.books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
-    }
-    return state.books;
+.wbv-model-info [data-role='model-ratio'] {
+    color: var(--wbv-ink-2);
 }
 
-function pageSize() {
-    return state.mode === 'grid' ? 6 : 8;
+.wbv-modal .wbv-model-error {
+    color: var(--warning, #e67f7f);
+    margin-bottom: 8px;
 }
+
+/* ---------- 裁切器 ---------- */
 
-function pageOfBook(name) {
-    const list = currentList();
-    const index = list.findIndex((book) => book.name === name);
-    if (index < 0) return 0;
-    return Math.floor(index / pageSize());
+.wbv-crop-stage {
+    position: relative;
+    width: min(100%, 292px, calc(50vh * var(--wbv-book-shape)));
+    width: min(100%, 292px, calc(50dvh * var(--wbv-book-shape)));
+    aspect-ratio: var(--wbv-book-ratio);
+    margin: 4px auto 10px;
+    border-radius: 8px;
+    background: var(--wbv-s2);
+    overflow: hidden;
+    touch-action: none;
+    box-shadow:
+        0 0 0 1px var(--wbv-h2),
+        0 14px 30px -22px var(--wbv-sh2);
+    cursor: grab;
 }
 
-function countEntries(data) {
-    return data && data.entries ? Object.keys(data.entries).length : null;
+.wbv-crop-stage:active {
+    cursor: grabbing;
 }
 
-async function refreshBooks({ loadSelected = false } = {}) {
-    const mountedRoot = root;
-    if (!mountedRoot) return;
-    let books = [];
-    try {
-        books = (await adapter.getBooks()) || [];
-        if (root !== mountedRoot) return;
-    } catch (error) {
-        console.error('[WBV] 读取世界书列表失败', error);
-        return;
-    }
+.wbv-crop-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
 
-    const previous = state.selected;
-    const previousIndex = state.books.findIndex((book) => book.name === previous);
-    state.books = books;
-    if (adapter.getBindings) state.bindings = adapter.getBindings();
-    ensureColors();
-
-    const rename = state.pendingRename;
-    if (rename && !books.some((book) => book.name === rename.from) && books.some((book) => book.name === rename.to)) {
-        renameVisuals(rename.from, rename.to);
-        if (state.selected === rename.from) state.selected = rename.to;
-        state.pendingRename = null;
-    }
+.wbv-crop-stage .wbv-crop-frame {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 0 0 1px var(--wbv-h2);
+    background:
+        linear-gradient(90deg, var(--wbv-h2) 1px, transparent 1px) 33.33% 0 / 33.33% 100% no-repeat,
+        linear-gradient(90deg, var(--wbv-h2) 1px, transparent 1px) 66.66% 0 / 33.33% 100% no-repeat,
+        linear-gradient(0deg, var(--wbv-h2) 1px, transparent 1px) 0 33.33% / 100% 33.33% no-repeat,
+        linear-gradient(0deg, var(--wbv-h2) 1px, transparent 1px) 0 66.66% / 100% 33.33% no-repeat;
+}
 
-    const byName = new Map(books.map((book) => [book.name, book]));
-    state.books = [];
-    for (const name of state.bookOrder) {
-        if (byName.has(name)) state.books.push(byName.get(name));
-        byName.delete(name);
-    }
-    state.books.push(...byName.values());
-    pruneGroups();
-
-    if (!state.selected || !books.some((book) => book.name === state.selected)) {
-        state.selected = state.books[clamp(previousIndex, 0, books.length - 1)]?.name || null;
-    }
+.wbv-crop-empty {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    color: var(--wbv-ink-3);
+    letter-spacing: 0.06em;
+}
 
-    if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
+.wbv-crop-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+}
 
-    if (state.activeGroup && !Object.hasOwn(state.groups, state.activeGroup)) {
-        state.activeGroup = null;
-    }
+.wbv-crop-tools .wbv-crop-label {
+    flex: 0 0 auto;
+    font-size: 10px;
+    color: var(--wbv-ink-3);
+    white-space: nowrap;
+}
 
-    const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
-    if (shouldLoad) {
-        await loadSelectedData();
-        if (root !== mountedRoot) return;
-    }
+.wbv-crop-tools input[type='range'] {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--wbv-a4);
+}
 
-    state.page = clamp(state.page, 0, Math.max(0, Math.ceil(currentList().length / pageSize()) - 1));
-    renderTop();
-    renderShelf();
-    renderGroups();
-    renderToolbar();
-    if (state.reader.open) {
-        renderReader();
-    }
+.wbv-crop-tools .wbv-btn {
+    flex: 0 0 auto;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    font-size: 11px;
+    background: var(--wbv-s3);
+    border: 1px solid var(--wbv-h2);
 }
 
-async function loadSelectedData() {
-    if (!state.selected) {
-        state.selectedData = null;
-        return;
-    }
-    state.selectedLoading = true;
-    renderShelf();
-    try {
-        state.selectedData = await adapter.openBook(state.selected);
-    } catch (error) {
-        console.error('[WBV] 读取世界书内容失败', error);
-        state.selectedData = null;
-    }
-    state.selectedLoading = false;
-}
-
-async function selectBook(name, { keepReader = false } = {}) {
-    if (!name) return;
-    const changed = state.selected !== name;
-    state.selected = name;
-    if (state.mode === 'grid') state.gridOpenedBook = name;
-    state.page = pageOfBook(name);
-    if (state.reader.open && !keepReader) {
-        state.reader.open = false;
-        scope?.classList.remove('wbv-reading');
-    }
-    renderTop();
-    renderShelf();
-    if (changed || !state.selectedData) {
-        await loadSelectedData();
-        renderShelf();
-    }
+.wbv-file-note {
+    margin: 0 0 8px;
+    font-size: 10.5px;
+    color: var(--wbv-ink-3);
+    text-align: center;
 }
 
-/* ------------------------------------------------------------------ */
-/* 渲染：顶部 / 工具栏 / 分组                                           */
-/* ------------------------------------------------------------------ */
-
-function renderTop() {
-    if (!refs.bookname) return;
-    const name = state.selected;
-    refs.bookname.textContent = name || '还没有世界书';
-    const binding = bindingsFor(name);
-    const setStatus = (button, on, label, detail) => {
-        button.classList.toggle('on', on);
-        button.classList.toggle('off', !on);
-        button.setAttribute('aria-label', `${label}：${detail}`);
-        button.title = `${label}：${detail}`;
-    };
-    setStatus(refs.statusGlobal, binding.global, '全局书', name ? (binding.global ? '已开启，点击关闭' : '未开启，点击开启') : '未选择世界书');
-    refs.statusGlobal.setAttribute('aria-pressed', String(binding.global));
-    refs.statusGlobal.disabled = !name;
-    setStatus(refs.statusCharacter, binding.currentCharacter, '角色书', name ? (binding.currentCharacter ? '已绑定当前聊天角色' : '当前聊天无此角色书绑定') : '未选择世界书');
-    setStatus(refs.statusChat, Boolean(binding.chatName), '聊天书', name ? (binding.chatName ? `已绑定当前聊天：${binding.chatName}` : '当前聊天无此聊天书绑定') : '未选择世界书');
-}
-
-function renderToolbar() {
-    if (refs.modeBtn) {
-        refs.modeBtn.textContent = state.mode === 'grid' ? '书架模式' : '网格模式';
-    }
-    if (refs.originalBtn) {
-        refs.originalBtn.classList.toggle('active', state.originalSettings);
-    }
+/* ---------- 提示条 ---------- */
+
+.wbv-toast {
+    position: absolute;
+    left: 50%;
+    bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    max-width: 82vw;
+    padding: 9px 15px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--wbv-ink);
+    background: var(--wbv-s6);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: 0 12px 30px -18px var(--wbv-sh2);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
-function renderGroups() {
-    if (!refs.groupStrip) return;
-    const names = Object.keys(state.groups);
-    const visible = state.showGroups || Boolean(state.activeGroup);
-    refs.groupStrip.classList.toggle('show', visible);
-    if (!visible) {
-        refs.groupStrip.innerHTML = '';
-        return;
-    }
+.wbv-toast.show {
+    opacity: 1;
+    transform: translateX(-50%) translateY(-2px);
+}
 
-    const chips = [
-        `<button class="wbv-group-chip ${state.activeGroup ? '' : 'active'}" type="button" data-act="filter-group" data-group="">全部 <small>${state.books.length}</small></button>`,
-        ...names.map((group) => {
-            const count = (state.groups[group] || []).length;
-            return `<button class="wbv-group-chip ${state.activeGroup === group ? 'active' : ''}" type="button" data-act="filter-group" data-group="${esc(group)}">${esc(group)} <small>${count}</small></button>`;
-        }),
-    ];
-
-    if (!names.length) {
-        chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，点「管理分组」添加</span>');
-    }
+/* ---------- 预览专用原版书页 ---------- */
 
-    refs.groupStrip.innerHTML = chips.join('');
-}
-
-/* ------------------------------------------------------------------ */
-/* 渲染：书架                                                          */
-/* ------------------------------------------------------------------ */
-
-function renderShelf() {
-    if (!root || !refs.shelfZone) return;
-    const list = currentList();
-    const per = pageSize();
-    const pages = Math.max(1, Math.ceil(list.length / per));
-    state.page = clamp(state.page, 0, pages - 1);
-    const slice = list.slice(state.page * per, state.page * per + per);
-    state.lastSlice = slice;
-
-    if (refs.shelfLabel) {
-        if (state.query.trim()) {
-            refs.shelfLabel.textContent = `搜索结果 · ${list.length} 本`;
-        } else if (state.activeGroup) {
-            refs.shelfLabel.textContent = `分组 · ${state.activeGroup} · ${list.length} 本`;
-        } else {
-            refs.shelfLabel.textContent = state.mode === 'grid'
-                ? `封面书架 · 第 ${state.page + 1} / ${pages} 层`
-                : `书架 · 第 ${state.page + 1} / ${pages} 层`;
-        }
-    }
+.wbv-preview-original {
+    display: none;
+    margin: 10px 0 4px;
+    padding: 12px 10px;
+    border-radius: 18px;
+    background: var(--wbv-s1);
+    border: 1px solid var(--wbv-h2);
+}
 
-    const prev = root.querySelector('[data-act="page-prev"]');
-    const next = root.querySelector('[data-act="page-next"]');
-    if (prev) prev.disabled = state.page <= 0;
-    if (next) next.disabled = state.page >= pages - 1;
-
-    let content = '';
-    if (!state.books.length) {
-        content = '<div class="wbv-empty">还没有世界书。点「创建」新建一本，或点「导入」放进第一本书。</div>';
-    } else if (!list.length) {
-        content = '<div class="wbv-empty">这一层没有书。换个关键词，或点「全部」分组看看。</div>';
-    } else if (state.mode === 'grid') {
-        content = `<div class="wbv-grid">${slice.map((book) => gridBookHtml(book, slice)).join('')}</div>`;
-    } else {
-        content = `<div class="wbv-shelf-board">
-            <div class="wbv-shelf-row">${slice.map((book) => spineBookHtml(book, slice)).join('')}</div>
-            <div class="wbv-shelf-plank"></div>
-        </div>`;
-    }
+#preview-drawer.wbv-reading .wbv-preview-original {
+    display: block;
+}
 
-    root.classList.toggle('wbv-sorting', state.sorting);
-    refs.sortButton.textContent = state.sorting ? '完成排序' : '编辑排序';
-    refs.sortButton.setAttribute('aria-pressed', String(state.sorting));
-    refs.sortButton.classList.toggle('active', state.sorting);
-    refs.sortHint.hidden = !state.sorting;
-    refs.shelfZone.innerHTML = content + (state.sorting ? '' : detailHtml(slice));
-    if (sortDrag?.active) findSortBook(sortDrag.name)?.classList.add('wbv-sort-source');
-}
-
-function spineBookHtml(book, slice) {
-    const seed = hashString(book.name);
-    const height = 108 + (seed % 42);
-    const width = 25 + ((seed >> 3) % 10);
-    const palette = paletteOf(book.name, slice);
-    const active = state.selected === book.name ? 'is-active' : '';
-    return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
-        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
-        title="${esc(book.name)}">
-        ${sideDotHtml(book.name, 'wbv-spine-dot')}
-        <span class="wbv-spine-title">${esc(book.name)}</span>
-    </button>`;
-}
-
-function sideDotHtml(name, position) {
-    const stateClass = usageIsOn(bindingsFor(name)) ? 'on' : 'off';
-    return `<span class="wbv-side-dot ${position} ${stateClass}" aria-hidden="true"></span>`;
-}
-
-function gridBookHtml(book, slice) {
-    const cover = coverOf(book.name);
-    const active = state.selected === book.name ? 'is-active' : '';
-    const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
-    const face = bookFaceHtml(bookModelOf(state.bookModel), {
-        className: 'wbv-face',
-        ...bookCoverOptions(book.name, slice),
-        children: sideDotHtml(book.name, 'wbv-grid-side-dot'),
-    });
-    return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" title="${esc(book.name)}">
-        ${face}
-        <span class="wbv-book-label">${esc(book.name)}<small>${cover ? '封面' : '无封面'}</small></span>
-    </button>`;
-}
-
-function detailHtml(slice) {
-    const name = state.selected;
-    if (!name) return '';
-
-    const cover = coverOf(name);
-    const binding = bindingsFor(name);
-    const summary = describeBindings(binding);
-    const count = countEntries(state.selectedData);
-    const tags = groupsOfBook(name);
-    const custom = Object.hasOwn(state.spines, name) || Boolean(customCoverColor(name));
-    const face = bookFaceHtml(bookModelOf(state.bookModel), { className: 'wbv-mini', ...bookCoverOptions(name, slice) });
-
-    return `<div class="wbv-detail">
-        ${face}
-        <div class="wbv-detail-body">
-            <div class="wbv-detail-name">${esc(name)}</div>
-            <div class="wbv-detail-meta">
-                <span class="wbv-binding-modes" title="灯亮表示全局开启，或在当前聊天中绑定为角色书／聊天书">
-                    <span class="wbv-dot ${usageIsOn(binding) ? 'on' : 'off'}" aria-hidden="true"></span>
-                    <span>${esc(summary.modes)}</span>
-                </span>
-                <span>·</span>
-                <span>${state.selectedLoading ? '读取中...' : count === null ? '暂无内容' : `${count} 条目`}</span>
-                <span>·</span>
-                <span>${cover ? '有封面' : '无封面'}</span>
-            </div>
-            ${summary.characters || summary.chat ? `<div class="wbv-binding-details">
-                ${summary.characters ? `<div>${esc(summary.characters)}</div>` : ''}
-                ${summary.chat ? `<div>${esc(summary.chat)}</div>` : ''}
-            </div>` : ''}
-            ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}</span>`).join('')}</div>` : ''}
-            <div class="wbv-detail-actions">
-                <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
-                <button class="wbv-btn" type="button" data-act="book-color" aria-haspopup="dialog">书本配色</button>
-                <button class="wbv-btn ${custom ? '' : 'is-on'}" type="button" data-act="follow-theme"
-                    ${custom ? '' : 'disabled'} title="清除书脊和封面的自定义颜色，不移除封面图片">跟随主题</button>
-                ${cover ? '<button class="wbv-btn" type="button" data-act="remove-cover">移除封面</button>' : ''}
-                <button class="wbv-btn primary" type="button" data-act="read">进入阅读</button>
-            </div>
-            <div class="wbv-detail-actions">
-                <button class="wbv-btn" type="button" data-act="rename">重命名</button>
-                <button class="wbv-btn" type="button" data-act="duplicate">复制</button>
-                <button class="wbv-btn" type="button" data-act="delete">删除</button>
-            </div>
-        </div>
-    </div>`;
-}
-
-/* ------------------------------------------------------------------ */
-/* 跨层长按排序                                                        */
-/* ------------------------------------------------------------------ */
-
-let sortDrag = null;
-
-function findSortBook(name) {
-    return [...refs.shelfZone.querySelectorAll('[data-book]')].find((book) => book.dataset.book === name);
-}
-
-function toggleSortMode() {
-    stopSortDrag();
-    if (state.sorting && state.orderDirty) {
-        const names = state.books.map((book) => book.name);
-        if (!writeJson(KEYS.bookOrder, names)) {
-            toast('顺序未保存，请检查浏览器存储后重试');
-            return false;
-        }
-        state.bookOrder = names;
-        state.orderDirty = false;
-        toast('已保存书架顺序');
-    }
-    state.sorting = !state.sorting;
-    renderShelf();
-    return true;
-}
-
-// 只重排筛选结果占用的位置；搜索/分组中看不到的书留在原位。
-function moveVisibleBook(name, index) {
-    const list = currentList().slice();
-    const from = list.findIndex((book) => book.name === name);
-    index = clamp(index, 0, list.length - 1);
-    if (from < 0 || from === index) return false;
-    const visible = new Set(list.map((book) => book.name));
-    list.splice(index, 0, list.splice(from, 1)[0]);
-    let i = 0;
-    state.books = state.books.map((book) => visible.has(book.name) ? list[i++] : book);
-    state.bookOrder = state.books.map((book) => book.name);
-    state.orderDirty = true;
-    state.page = Math.floor(index / pageSize());
-    renderShelf();
-    return true;
-}
-
-function startSortPress(event) {
-    if (!state.sorting || sortDrag || dismissPanelDialog || !event.isPrimary || event.button !== 0) return;
-    const book = event.target.closest('[data-book]');
-    if (!book || !refs.shelfZone.contains(book)) return;
-
-    const controller = new AbortController();
-    const drag = sortDrag = {
-        name: book.dataset.book,
-        pointer: event.pointerId,
-        host: root,
-        controller,
-        x: event.clientX,
-        y: event.clientY,
-    };
-    const opts = { signal: controller.signal };
-    drag.pressTimer = setTimeout(() => {
-        if (!book.isConnected) return stopSortDrag();
-        try {
-            // 捕获在不会因翻层而被重绘的根节点上。
-            drag.host.setPointerCapture(drag.pointer);
-        } catch {
-            return stopSortDrag();
-        }
-        drag.active = true;
-        drag.ghost = document.createElement('div');
-        drag.ghost.className = 'wbv-sort-ghost';
-        drag.ghost.textContent = drag.name;
-        drag.ghost.setAttribute('aria-hidden', 'true');
-        ensurePortal().appendChild(drag.ghost);
-        book.classList.add('wbv-sort-source');
-        updateSortTarget(drag);
-    }, 280);
-    window.addEventListener('pointermove', (move) => {
-        if (move.pointerId !== drag.pointer) return;
-        if (!drag.active) {
-            if (Math.hypot(move.clientX - drag.x, move.clientY - drag.y) > 10) stopSortDrag();
-            return;
-        }
-        drag.x = move.clientX;
-        drag.y = move.clientY;
-        updateSortTarget(drag);
-    }, opts);
-    window.addEventListener('pointerup', (up) => {
-        if (up.pointerId !== drag.pointer) return;
-        const drop = drag.active ? sortHit(up.clientX, up.clientY).drop : null;
-        stopSortDrag();
-        if (drop) {
-            const from = currentList().findIndex((item) => item.name === drag.name);
-            const first = state.page * pageSize();
-            const last = first + state.lastSlice.length - 1;
-            // 移除起点后索引会移动，但放入的书必须留在松手的层上。
-            moveVisibleBook(drag.name, clamp(drop.index - (from < drop.index ? 1 : 0), first, last));
-        }
-    }, opts);
-    window.addEventListener('pointercancel', (cancel) => {
-        if (cancel.pointerId === drag.pointer) stopSortDrag();
-    }, opts);
-    drag.host.addEventListener('lostpointercapture', (lost) => {
-        if (lost.pointerId === drag.pointer) stopSortDrag();
-    }, opts);
-    window.addEventListener('blur', stopSortDrag, opts);
-}
-
-function stopSortDrag() {
-    const drag = sortDrag;
-    if (!drag) return;
-    sortDrag = null;
-    drag.controller.abort();
-    clearTimeout(drag.pressTimer);
-    clearTimeout(drag.pageTimer);
-    drag.ghost?.remove();
-    drag.hoverPager?.classList.remove('wbv-sort-hover');
-    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
-    findSortBook(drag.name)?.classList.remove('wbv-sort-source');
-    if (drag.host.hasPointerCapture(drag.pointer)) drag.host.releasePointerCapture(drag.pointer);
-}
-
-function sortHit(x, y) {
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || !root.contains(hit)) return {};
-    const pager = hit.closest('.wbv-pager button:not(:disabled)');
-    if (pager) return { pager };
-    const surface = hit.closest('.wbv-shelf-board, .wbv-grid');
-    if (!surface) return {};
-    const books = [...surface.querySelectorAll('[data-book]')];
-    if (!books.length) return {};
-    // 空隙和空白位置也可放书。网格先找最近的一行，再判断左右半边。
-    const boxDistance = (rect) => Math.max(0, rect.left - x, x - rect.right)
-        + (state.mode === 'grid' ? Math.max(0, rect.top - y, y - rect.bottom) * 2 : 0);
-    const book = hit.closest('[data-book]') || books.reduce((best, item) => (
-        boxDistance(item.getBoundingClientRect()) < boxDistance(best.getBoundingClientRect()) ? item : best
-    ));
-    const rect = book.getBoundingClientRect();
-    const after = x >= rect.left + rect.width / 2;
-    return { drop: { book, after, index: state.page * pageSize() + books.indexOf(book) + Number(after) } };
-}
-
-function updateSortTarget(drag) {
-    drag.ghost.style.transform = `translate(${drag.x + 12}px, ${drag.y + 12}px)`;
-    const { pager, drop } = sortHit(drag.x, drag.y);
-    if (pager !== drag.hoverPager) {
-        clearTimeout(drag.pageTimer);
-        drag.hoverPager?.classList.remove('wbv-sort-hover');
-        drag.hoverPager = pager;
-        if (pager) {
-            pager.classList.add('wbv-sort-hover');
-            const flip = () => {
-                if (sortDrag !== drag || sortHit(drag.x, drag.y).pager !== pager) return;
-                state.page += pager.dataset.act === 'page-next' ? 1 : -1;
-                renderShelf();
-                if (!pager.disabled) drag.pageTimer = setTimeout(flip, 800);
-                else updateSortTarget(drag);
-            };
-            drag.pageTimer = setTimeout(flip, 500);
-        }
-    }
-    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
-    drag.marker = drop?.book;
-    drop?.book.classList.add(drop.after ? 'wbv-sort-after' : 'wbv-sort-before');
-}
-
-/* ------------------------------------------------------------------ */
-/* 渲染：阅读目录                                                      */
-/* ------------------------------------------------------------------ */
-
-function renderReader() {
-    if (!root) return;
-    if (scope) {
-        scope.classList.toggle('wbv-reading', state.reader.open);
-    }
-    if (!state.reader.open) {
-        return;
-    }
-    renderReaderHead();
-    renderTocGroups();
-    renderTocList();
-}
-
-function renderReaderHead() {
-    const name = state.reader.name || state.selected;
-    if (!name) return;
-    const cover = coverOf(name);
-    const summary = describeBindings(bindingsFor(name));
-    const data = state.reader.data;
-    const count = countEntries(data);
-
-    if (refs.readerMini) {
-        refs.readerMini.innerHTML = bookFaceHtml(bookModelOf(state.bookModel), bookCoverOptions(name));
-    }
-    if (refs.readerTitle) {
-        refs.readerTitle.textContent = name;
-    }
-    if (refs.readerName) {
-        refs.readerName.title = name;
-    }
-    if (refs.readerMeta) {
-        const parts = [summary.modes];
-        if (state.reader.loading) parts.push('读取中...');
-        else if (count !== null) parts.push(`${count} 条目`);
-        if (cover) parts.push('有封面');
-        else parts.push('无封面');
-        refs.readerMeta.textContent = parts.join(' · ');
-        if (refs.readerName) {
-            refs.readerName.title = [name, ...parts, summary.characters, summary.chat].filter(Boolean).join('\n');
-        }
-    }
+.wbv-preview-page {
+    margin-bottom: 8px;
+    padding: 9px 10px;
+    border-radius: 13px;
+    background: var(--wbv-s4);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: 0 10px 22px -22px var(--wbv-sh2);
 }
 
-function entryTitle(entry) {
-    return String(entry.comment || '').trim()
-        || (Array.isArray(entry.key) && entry.key.length ? entry.key.join(' / ') : '')
-        || `条目 ${entry.uid}`;
-}
-
-function renderTocGroups() {
-    if (!refs.tocGroups) return;
-    const name = state.reader.name;
-    const { groups } = entryGroupsOf(name);
-    if (state.reader.group && !groups.includes(state.reader.group)) state.reader.group = null;
-    const chips = [
-        `<button class="wbv-toc-group ${state.reader.group ? '' : 'active'}" type="button" data-act="toc-group" data-group="">全部</button>`,
-        ...groups.map((group) => `<button class="wbv-toc-group ${state.reader.group === group ? 'active' : ''}" type="button" data-act="toc-group" data-group="${esc(group)}">${esc(group)}</button>`),
-    ];
-    refs.tocGroups.innerHTML = chips.join('');
-}
-
-function renderTocList() {
-    if (!refs.tocList) return;
-    snapshotDirtyEditors();
-    const name = state.reader.name;
-    const data = state.reader.data;
-    if (!name) {
-        refs.tocList.innerHTML = '<div class="wbv-reader-empty">还没有选择书籍</div>';
-        return;
-    }
-    if (state.reader.loading) {
-        refs.tocList.innerHTML = '<div class="wbv-reader-empty">正在翻页...</div>';
-        return;
-    }
-    if (!data || !data.entries) {
-        refs.tocList.innerHTML = '<div class="wbv-reader-empty">这本书还没有条目。点下方「添加新条目」开始写第一页。</div>';
-        if (refs.tocCount) refs.tocCount.textContent = '';
-        return;
-    }
+.wbv-preview-page header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
 
-    const query = state.reader.query.trim().toLowerCase();
-    const groupFilter = state.reader.group;
-    const groupMap = entryGroupsOf(name).members;
-
-    const entries = Object.values(data.entries)
-        .filter((entry) => entry && typeof entry === 'object')
-        .map((entry) => ({
-            uid: entry.uid,
-            comment: entry.comment || '',
-            key: Array.isArray(entry.key) ? entry.key : [],
-            keysecondary: Array.isArray(entry.keysecondary) ? entry.keysecondary : [],
-            content: entry.content || '',
-            constant: Boolean(entry.constant),
-            disable: Boolean(entry.disable),
-            order: Number(entry.order || 0),
-            displayIndex: Number(entry.displayIndex ?? entry.uid ?? 0),
-            raw: entry,
-        }))
-        .filter((entry) => {
-            if (groupFilter && !groupMap[entry.uid]?.includes(groupFilter)) return false;
-            if (!query) return true;
-            const haystack = [entry.comment, entry.key.join(' '), entry.keysecondary.join(' '), entry.content].join(' ').toLowerCase();
-            return haystack.includes(query);
-        })
-        .sort((a, b) => (b.order - a.order) || (a.displayIndex - b.displayIndex));
-
-    const enabled = entries.filter((entry) => !entry.disable);
-    const disabled = entries.filter((entry) => entry.disable);
-
-    if (refs.tocCount) {
-        refs.tocCount.textContent = `${enabled.length} 已开启 / ${disabled.length} 未开启`;
-    }
+.wbv-preview-page header b {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--wbv-ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 
-    if (!entries.length) {
-        refs.tocList.innerHTML = `<div class="wbv-reader-empty">${query ? '没有找到匹配的条目' : groupFilter ? '这个分组还没有条目' : '这本书还没有条目'}</div>`;
-        return;
-    }
+.wbv-preview-page header small {
+    flex: 0 0 auto;
+    font-size: 9.5px;
+    color: var(--wbv-ink-3);
+}
 
-    const openUids = state.reader.openUids;
-    const section = (title, list, hint, open) => {
-        if (!list.length) return '';
-        return `<details class="wbv-toc-section" ${open ? 'open' : ''}>
-            <summary>${title} <b>${list.length}</b><span class="wbv-toc-hint">${hint}</span></summary>
-            ${list.map((entry) => tocRowHtml(entry, groupMap)
-                + (openUids.includes(String(entry.uid)) ? entryEditorHtml(entry.raw) : '')).join('')}
-        </details>`;
-    };
-
-    refs.tocList.innerHTML = [
-        section('已开启', enabled, '点击条目就地展开编辑', true),
-        section('未开启', disabled, '点右侧开关可启用', true),
-    ].join('');
-
-    restoreDirtyEditors();
-}
-
-/**
- * 目录重绘保护：重绘前把脏卡片里的输入收集成补丁，重绘后再灌回去。
- * 否则任何一次 renderTocList（搜索、开关、刷新）都会吞掉用户没保存的输入。
- */
-function snapshotDirtyEditors() {
-    refs.tocList?.querySelectorAll('.wbv-entry-editor.is-dirty').forEach((card) => {
-        state.reader.drafts.set(card.dataset.uid, collectEntryPatch(card));
-    });
-}
-
-function applyPatchToCard(card, patch) {
-    const set = (field, value) => {
-        const input = card.querySelector(`[data-field="${field}"]`);
-        if (!input) return;
-        if (input.type === 'checkbox') {
-            input.checked = Boolean(value);
-            input.closest('.wbv-ef-chip')?.classList.toggle('is-on', input.checked);
-        } else {
-            input.value = value ?? '';
-        }
-    };
-    set('comment', patch.comment);
-    set('key', (patch.key || []).join(', '));
-    set('keysecondary', (patch.keysecondary || []).join(', '));
-    set('selectiveLogic', patch.selectiveLogic);
-    set('content', patch.content);
-    set('order', patch.order);
-    set('position', patch.position);
-    set('depth', patch.depth);
-    set('role', patch.role);
-    set('probability', patch.probability);
-    set('scanDepth', patch.scanDepth);
-    set('group', patch.group);
-    set('groupWeight', patch.groupWeight);
-    set('automation_id', patch.automation_id);
-    set('sticky', patch.sticky);
-    set('cooldown', patch.cooldown);
-    set('delay', patch.delay);
-    set('__enabled', !patch.disable);
-    for (const field of ['constant', 'selective', 'vectorized', 'caseSensitive', 'matchWholeWords',
-        'useGroupScoring', 'preventRecursion', 'excludeRecursion', 'delayUntilRecursion']) {
-        set(field, patch[field]);
-    }
-    card.classList.add('is-dirty');
+.wbv-preview-page .wbv-page-keys {
+    margin-top: 2px;
+    font-size: 9.5px;
+    color: var(--wbv-ink-3);
 }
 
-/** 属性选择器转义（不依赖 CSS.escape，老 WebView 也能用） */
-function attrSel(value) {
-    return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+.wbv-preview-page .wbv-page-body {
+    display: none;
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--wbv-ink-2);
+    white-space: pre-wrap;
 }
 
-function restoreDirtyEditors() {
-    if (!refs.tocList) return;
-    for (const [uid, patch] of state.reader.drafts) {
-        const card = refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`);
-        if (card) applyPatchToCard(card, patch);
-    }
+.wbv-preview-page.open .wbv-page-body {
+    display: block;
 }
 
-function tocRowHtml(entry, groupMap) {
-    const off = entry.disable ? 'is-off' : '';
-    const opened = state.reader.openUids.includes(String(entry.uid));
-    const title = entryTitle(entry);
-    const keys = entry.key.slice(0, 4).map((key) => `#${key}`).join('  ');
-    const groups = groupMap[entry.uid] || [];
-    // 条目归属多个组时也只显示统一按钮文案，具体归属在点开分组选择器后查看。
-    const groupLabel = '分组';
-    const badge = entry.constant ? '<span class="wbv-toc-badge constant">常驻</span>' : '<span class="wbv-toc-badge">关键词</span>';
-    return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
-        <span class="wbv-toc-main">
-            <span class="wbv-toc-dot"></span>
-            <span class="wbv-toc-text">
-                <span class="wbv-toc-name">${esc(title)}</span>
-                <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
-            </span>
-        </span>
-        ${badge}
-        <button class="wbv-toc-switch" type="button" data-act="toggle-entry" data-uid="${esc(entry.uid)}" title="${entry.disable ? '启用条目' : '关闭条目'}" aria-label="切换条目"></button>
-        <button class="wbv-toc-tag ${groups.length ? 'has-tag' : ''}" type="button" data-act="entry-group" data-uid="${esc(entry.uid)}" aria-haspopup="dialog" aria-label="选择条目分组" title="${esc(groups.length ? groups.join('、') : '选择条目分组')}">${esc(groupLabel)}</button>
-    </div>`;
-}
-
-/* ------------------------------------------------------------------ */
-/* 条目就地编辑器（完整字段，彻底替代原版条目表单）                     */
-/* ------------------------------------------------------------------ */
-
-const POSITION_OPTIONS = [
-    [0, '角色定义之前'],
-    [1, '角色定义之后'],
-    [2, '作者注释 · 顶部'],
-    [3, '作者注释 · 底部'],
-    [4, '按深度插入 (@D)'],
-    [5, '示例消息 · 顶部'],
-    [6, '示例消息 · 底部'],
-];
-
-const ROLE_OPTIONS = [
-    [0, '系统'],
-    [1, '用户'],
-    [2, 'AI'],
-];
-
-const LOGIC_OPTIONS = [
-    [0, '与任一 (AND ANY)'],
-    [3, '与全部 (AND ALL)'],
-    [1, '非全部 (NOT ALL)'],
-    [2, '非任一 (NOT ANY)'],
-];
-
-function selectOptions(options, current) {
-    return options
-        .map(([value, label]) => `<option value="${value}" ${Number(current ?? 0) === value ? 'selected' : ''}>${label}</option>`)
-        .join('');
-}
-
-function keysText(list) {
-    return Array.isArray(list) ? list.join(', ') : '';
-}
-
-/** 开关小胶囊：field 是 data-field 名，checked 决定是否点亮 */
-function switchChip(field, label, checked, title = '') {
-    return `<label class="wbv-ef-chip ${checked ? 'is-on' : ''}" ${title ? `title="${esc(title)}"` : ''}>
-        <input type="checkbox" data-field="${field}" ${checked ? 'checked' : ''} hidden>
-        <span>${esc(label)}</span>
-    </label>`;
-}
-
-/** 数字/文本小输入格 */
-function fieldCell(label, field, value, { type = 'text', min, max, placeholder = '' } = {}) {
-    const bounds = `${min !== undefined ? ` min="${min}"` : ''}${max !== undefined ? ` max="${max}"` : ''}`;
-    return `<label class="wbv-ef">
-        <span>${esc(label)}</span>
-        <input type="${type}" data-field="${field}" value="${esc(value ?? '')}"${bounds} placeholder="${esc(placeholder)}">
-    </label>`;
-}
-
-function entryEditorHtml(entry) {
-    const uid = entry.uid;
-    const num = (value, fallback = '') => (value === undefined || value === null ? fallback : value);
-
-    return `<div class="wbv-entry-editor" data-uid="${esc(uid)}">
-        <label class="wbv-ef wbv-ef-wide">
-            <span>标题 / 备注</span>
-            <input type="text" data-field="comment" value="${esc(entry.comment || '')}" placeholder="这条设定叫什么">
-        </label>
-        <div class="wbv-ef-grid">
-            ${fieldCell('主关键词（逗号分隔）', 'key', keysText(entry.key))}
-            ${fieldCell('次要关键词', 'keysecondary', keysText(entry.keysecondary))}
-            <label class="wbv-ef">
-                <span>次要关键词逻辑</span>
-                <select data-field="selectiveLogic">${selectOptions(LOGIC_OPTIONS, entry.selectiveLogic)}</select>
-            </label>
-            ${fieldCell('插入顺序', 'order', num(entry.order, 100), { type: 'number' })}
-            <label class="wbv-ef">
-                <span>插入位置</span>
-                <select data-field="position">${selectOptions(POSITION_OPTIONS, entry.position)}</select>
-            </label>
-            ${fieldCell('@D 深度', 'depth', num(entry.depth, 4), { type: 'number', min: 0 })}
-            <label class="wbv-ef">
-                <span>@D 角色</span>
-                <select data-field="role">${selectOptions(ROLE_OPTIONS, entry.role)}</select>
-            </label>
-            ${fieldCell('概率 %', 'probability', num(entry.probability, 100), { type: 'number', min: 0, max: 100 })}
-            ${fieldCell('扫描深度', 'scanDepth', num(entry.scanDepth), { type: 'number', min: 0, placeholder: '跟随全局' })}
-            ${fieldCell('分组', 'group', entry.group || '')}
-            ${fieldCell('分组权重', 'groupWeight', num(entry.groupWeight, 100), { type: 'number' })}
-            ${fieldCell('自动化 ID', 'automation_id', entry.automation_id || '')}
-            ${fieldCell('Sticky', 'sticky', num(entry.sticky, 0), { type: 'number', min: 0 })}
-            ${fieldCell('Cooldown', 'cooldown', num(entry.cooldown, 0), { type: 'number', min: 0 })}
-            ${fieldCell('Delay', 'delay', num(entry.delay, 0), { type: 'number', min: 0 })}
-        </div>
-        <label class="wbv-ef wbv-ef-wide">
-            <span>内容</span>
-            <textarea data-field="content" rows="7" placeholder="这条设定的正文">${esc(entry.content || '')}</textarea>
-        </label>
-        <div class="wbv-ef-switches">
-            ${switchChip('__enabled', '启用条目', !entry.disable)}
-            ${switchChip('constant', '常驻 🔵', Boolean(entry.constant), '常驻条目始终注入')}
-            ${switchChip('selective', '选择性 🟢', Boolean(entry.selective), '需要次要关键词配合触发')}
-            ${switchChip('vectorized', '向量检索 🔗', Boolean(entry.vectorized))}
-            ${switchChip('caseSensitive', '大小写敏感', Boolean(entry.caseSensitive))}
-            ${switchChip('matchWholeWords', '全词匹配', Boolean(entry.matchWholeWords))}
-            ${switchChip('useGroupScoring', '分组评分', Boolean(entry.useGroupScoring))}
-            ${switchChip('preventRecursion', '防递归', Boolean(entry.preventRecursion), '本条目激活的内容不再触发其他条目')}
-            ${switchChip('excludeRecursion', '排除递归', Boolean(entry.excludeRecursion), '本条目不被其他条目的内容触发')}
-            ${switchChip('delayUntilRecursion', '延迟到递归', Boolean(entry.delayUntilRecursion))}
-        </div>
-        <div class="wbv-ef-actions">
-            <span class="wbv-ef-dirty-hint">有未保存的修改</span>
-            <button class="wbv-btn danger" type="button" data-act="delete-entry" data-uid="${esc(uid)}">删除条目</button>
-            <button class="wbv-btn primary" type="button" data-act="save-entry" data-uid="${esc(uid)}">保存</button>
-        </div>
-    </div>`;
-}
-
-/** 从一张展开的编辑卡片里收集所有字段，拼成写回世界书的补丁 */
-function collectEntryPatch(card) {
-    const get = (field) => card.querySelector(`[data-field="${field}"]`);
-    const text = (field) => get(field)?.value ?? '';
-    const num = (field, fallback) => {
-        const raw = get(field)?.value;
-        if (raw === '' || raw === undefined) return fallback;
-        const value = Number(raw);
-        return Number.isFinite(value) ? value : fallback;
-    };
-    const checked = (field) => Boolean(get(field)?.checked);
-    const keys = (field) => text(field).split(/[,，]/).map((item) => item.trim()).filter(Boolean);
-
-    return {
-        comment: text('comment'),
-        key: keys('key'),
-        keysecondary: keys('keysecondary'),
-        selectiveLogic: num('selectiveLogic', 0),
-        content: text('content'),
-        order: num('order', 100),
-        position: num('position', 0),
-        depth: num('depth', 4),
-        role: num('role', 0),
-        probability: clamp(num('probability', 100), 0, 100),
-        scanDepth: num('scanDepth', null),
-        group: text('group').trim(),
-        groupWeight: num('groupWeight', 100),
-        automation_id: text('automation_id').trim(),
-        sticky: num('sticky', 0),
-        cooldown: num('cooldown', 0),
-        delay: num('delay', 0),
-        disable: !checked('__enabled'),
-        constant: checked('constant'),
-        selective: checked('selective'),
-        vectorized: checked('vectorized'),
-        caseSensitive: checked('caseSensitive'),
-        matchWholeWords: checked('matchWholeWords'),
-        useGroupScoring: checked('useGroupScoring'),
-        preventRecursion: checked('preventRecursion'),
-        excludeRecursion: checked('excludeRecursion'),
-        delayUntilRecursion: checked('delayUntilRecursion'),
-    };
-}
-
-/* ------------------------------------------------------------------ */
-/* 交互                                                                */
-/* ------------------------------------------------------------------ */
-
-async function onRootClick(event) {
-    if (dismissPanelDialog) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-    }
-    const actionEl = event.target.closest('[data-act]');
-    if (actionEl) {
-        const action = actionEl.dataset.act;
-        event.preventDefault();
-        event.stopPropagation();
-        try {
-            await handleAction(action, actionEl);
-        } catch (error) {
-            console.error('[WBV] 操作失败', action, error);
-            toast('操作失败，请重试');
-        }
-        return;
-    }
+.wbv-preview-page.is-off {
+    opacity: 0.6;
+}
 
-    const bookEl = event.target.closest('[data-book]');
-    if (bookEl && !state.sorting) {
-        await selectBook(bookEl.dataset.book);
-    }
+.wbv-preview-page .wbv-page-toggle {
+    flex: 0 0 auto;
+    width: 30px;
+    height: 18px;
+    border-radius: 999px;
+    position: relative;
+    background: var(--wbv-a4);
 }
 
-/** 编辑卡片里的输入有改动：标脏 + 同步开关胶囊的点亮态 */
-function markEditorDirty(target) {
-    const card = target.closest?.('.wbv-entry-editor');
-    if (!card || !target.dataset.field) return;
-    card.classList.add('is-dirty');
-    if (target.type === 'checkbox') {
-        target.closest('.wbv-ef-chip')?.classList.toggle('is-on', target.checked);
-    }
+.wbv-preview-page .wbv-page-toggle::after {
+    content: '';
+    position: absolute;
+    top: 2px;
+    left: 14px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: var(--wbv-ink);
+    box-shadow: 0 1px 3px var(--wbv-sh1);
 }
 
-function onRootInput(event) {
-    markEditorDirty(event.target);
-    const role = event.target.dataset.role;
-    if (role === 'shelf-search') {
-        stopSortDrag();
-        state.query = event.target.value;
-        state.page = 0;
-        renderShelf();
-        renderGroups();
-    } else if (role === 'toc-search') {
-        state.reader.query = event.target.value;
-        renderTocList();
-    }
+.wbv-preview-page.is-off .wbv-page-toggle {
+    background: var(--wbv-h3);
 }
 
-function onRootChange(event) {
-    markEditorDirty(event.target);
-    const role = event.target.dataset.role;
-    if (role === 'cover-file') {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) handleCoverFile(file);
-    } else if (role === 'import-file') {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) runBookManagement('importBook', file).catch((error) => {
-            console.error('[WBV] 导入失败', error);
-            toast('导入失败，请重试');
-        });
-    }
+.wbv-preview-page.is-off .wbv-page-toggle::after {
+    left: 2px;
 }
+
+/* ---------- 响应式 ---------- */
 
-let bookManagementBusy = false;
-
-async function runBookManagement(operation, target) {
-    if (bookManagementBusy || !adapter[operation]) return;
-    bookManagementBusy = true;
-    const currentAdapter = adapter;
-    try {
-        const namesBefore = new Set(state.books.map((book) => book.name));
-        const name = await currentAdapter[operation](target);
-        if (!root || adapter !== currentAdapter) return;
-        await refreshBooks();
-        const newName = typeof name === 'string' ? name : operation === 'importBook'
-            ? state.books.find((book) => !namesBefore.has(book.name))?.name : null;
-        if (newName && state.books.some((book) => book.name === newName)) {
-            await selectBook(newName);
-        }
-    } finally {
-        state.pendingRename = null;
-        bookManagementBusy = false;
+@media (max-width: 520px) {
+    #wbv-root {
+        padding: 10px 8px 13px;
+        border-radius: 19px;
     }
-}
 
-async function handleAction(action, el) {
-    const uid = el.dataset.uid;
-    const group = el.dataset.group ?? '';
-
-    switch (action) {
-        case 'toggle-global':
-            await toggleGlobal();
-            return;
-        case 'prev': {
-            const list = currentList();
-            if (!list.length) return;
-            const index = list.findIndex((book) => book.name === state.selected);
-            const target = list[(index - 1 + list.length) % list.length];
-            await selectBook(target.name);
-            return;
-        }
-        case 'next': {
-            const list = currentList();
-            if (!list.length) return;
-            const index = list.findIndex((book) => book.name === state.selected);
-            const target = list[(index + 1) % list.length];
-            await selectBook(target.name);
-            return;
-        }
-        case 'sort':
-            toggleSortMode();
-            return;
-        case 'book-model':
-            stopSortDrag();
-            chooseBookModel();
-            return;
-        case 'page-prev':
-            stopSortDrag();
-            state.page = Math.max(0, state.page - 1);
-            renderShelf();
-            return;
-        case 'page-next':
-            stopSortDrag();
-            state.page += 1;
-            renderShelf();
-            return;
-        case 'clear-search':
-            stopSortDrag();
-            state.query = '';
-            if (refs.shelfSearch) refs.shelfSearch.value = '';
-            state.page = state.selected ? pageOfBook(state.selected) : 0;
-            renderShelf();
-            return;
-        case 'mode':
-            stopSortDrag();
-            state.mode = state.mode === 'grid' ? 'shelf' : 'grid';
-            state.gridOpenedBook = null;
-            writeSetting('mode', state.mode);
-            state.page = 0;
-            renderToolbar();
-            renderShelf();
-            return;
-        case 'original':
-            if (state.originalSettings) exitOriginalMode();
-            else enterOriginalMode();
-            return;
-        case 'create':
-            await runBookManagement('createBook');
-            return;
-        case 'import':
-            refs.importFile.click();
-            return;
-        case 'export':
-            if (!state.selected) return toast('先选一本书');
-            await adapter.exportBook?.(state.selected);
-            return;
-        case 'manage-book-groups':
-            stopSortDrag();
-            openGroupManager('book', state.selected);
-            return;
-        case 'view-groups':
-            stopSortDrag();
-            state.showGroups = !state.showGroups;
-            if (!state.showGroups) state.activeGroup = null;
-            renderGroups();
-            renderShelf();
-            return;
-        case 'filter-group':
-            stopSortDrag();
-            state.activeGroup = group || null;
-            state.page = 0;
-            renderGroups();
-            renderShelf();
-            return;
-        case 'read':
-            if (!state.selected) return;
-            await enterReader(state.selected);
-            return;
-        case 'back':
-            exitReader();
-            return;
-        case 'reader-refresh':
-            await refreshReader();
-            return;
-        case 'toggle-editor': {
-            if (uid === undefined) return;
-            const list = state.reader.openUids;
-            const index = list.indexOf(uid);
-            if (index >= 0) list.splice(index, 1);
-            else list.push(uid);
-            renderTocList();
-            if (index < 0) {
-                root.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)
-                    ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-            }
-            return;
-        }
-        case 'save-entry':
-            await saveEntryFromCard(uid, el);
-            return;
-        case 'delete-entry':
-            await deleteEntryFromCard(uid);
-            return;
-        case 'toggle-entry':
-            await toggleEntry(uid);
-            return;
-        case 'entry-group':
-            if (state.reader.name && state.reader.data?.entries?.[uid]) openEntryGroupPicker(state.reader.name, uid);
-            return;
-        case 'manage-entry-groups':
-            if (state.reader.name) openGroupManager('entry', state.reader.name);
-            return;
-        case 'toc-group':
-            state.reader.group = group || null;
-            renderTocGroups();
-            renderTocList();
-            return;
-        case 'new-entry':
-            await createReaderEntry(el);
-            return;
-        case 'book-color': {
-            const name = state.selected;
-            if (!name) return;
-            await editBookColor(name, el);
-            return;
-        }
-        case 'cover':
-            if (!state.selected) return;
-            refs.coverFile?.click();
-            return;
-        case 'remove-cover':
-            if (!state.selected) return;
-            delete state.covers[state.selected];
-            if (state.colors[state.selected]) state.colors[state.selected].locked = false;
-            writeJson(KEYS.covers, state.covers);
-            writeJson(KEYS.colors, state.colors);
-            renderShelf();
-            if (state.reader.open) renderReaderHead();
-            toast('封面已移除');
-            return;
-        case 'follow-theme':
-        case 'unlock': {
-            if (!state.selected) return;
-            delete state.spines[state.selected];
-            if (Object.hasOwn(state.colors, state.selected)) {
-                state.colors[state.selected].locked = false;
-                delete state.colors[state.selected].coverColor;
-            }
-            writeJson(KEYS.spines, state.spines);
-            writeJson(KEYS.colors, state.colors);
-            renderShelf();
-            if (state.reader.open) renderReaderHead();
-            toast('已恢复跟随主题');
-            return;
-        }
-        case 'rename':
-        case 'duplicate':
-        case 'delete':
-            if (!state.selected) return;
-            await runBookManagement(`${action}Book`, state.selected);
-            return;
-        default:
-            return;
+    #wbv-root .wbv-bookname {
+        font-size: 16px;
     }
-}
 
-async function toggleGlobal() {
-    const name = state.selected;
-    if (!name) return;
-    const mountedRoot = root;
-    const next = !bindingsFor(name).global;
-    let result;
-    try {
-        result = await adapter.setEnabled(name, next) ?? next;
-    } catch (error) {
-        console.error('[WBV] 切换全局启用失败', error);
-        toast('切换失败，请重试');
-        return;
+    #wbv-root .wbv-grid {
+        gap: 16px;
+        padding: 12px 8px 10px;
     }
-    if (!mountedRoot || root !== mountedRoot) return;
-    if (ui?.preview) {
-        const book = state.books.find((item) => item.name === name);
-        if (book) book.enabled = Boolean(result);
+
+    #wbv-root .wbv-spine-title {
+        font-size: 10px;
+        letter-spacing: 0.08em;
     }
-    refreshBindingStatus();
-    if (Boolean(result) !== next) return toast('全局书状态未改变，请在原版设置中确认');
-    toast(result ? `已设为全局书「${name}」` : `已取消全局书「${name}」`);
-}
-
-/* ------------------------------------------------------------------ */
-/* 阅读                                                                */
-/* ------------------------------------------------------------------ */
-
-const creatingEntries = new Set();
-
-async function createReaderEntry(button) {
-    const name = state.reader.name;
-    const mountedRoot = root;
-    if (!name || state.reader.loading || creatingEntries.has(name)) return;
-    creatingEntries.add(name);
-    button.disabled = true;
-    try {
-        const result = await adapter.newEntry?.(name);
-        if (root !== mountedRoot) return;
-        if (!result?.data?.entries || result.uid == null || !Object.hasOwn(result.data.entries, result.uid)) {
-            throw new Error('没有收到新增条目');
-        }
-        if (state.selected === name) state.selectedData = result.data;
-        if (state.reader.name !== name) {
-            renderShelf();
-            return;
-        }
-        const uid = String(result.uid);
-        state.reader.data = result.data;
-        // 从搜索/分组页新增时，新条目还没有归组，也不一定匹配搜索。
-        state.reader.group = null;
-        state.reader.query = '';
-        if (refs.tocSearch) refs.tocSearch.value = '';
-        if (!state.reader.openUids.includes(uid)) state.reader.openUids.push(uid);
-        renderReader();
-        renderShelf();
-        refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)
-            ?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-        toast('已新建条目，写完点「保存」');
-    } catch (error) {
-        console.error('[WBV] 新建条目失败', error);
-        if (root !== mountedRoot) return;
-        // 原版可能在持久化确认前发过事件，失败时重新读取，移除只在缓存里的条目。
-        if (state.reader.name === name) {
-            try {
-                const data = await adapter.openBook(name);
-                if (data && root === mountedRoot && state.reader.name === name) {
-                    state.reader.data = data;
-                    if (state.selected === name) state.selectedData = data;
-                    renderReader();
-                    renderShelf();
-                }
-            } catch (readError) {
-                console.warn('[WBV] 新建失败后无法重新读取世界书', readError);
-            }
-        }
-        if (root === mountedRoot) toast('未能确认新条目已保存，请刷新目录后重试');
-    } finally {
-        creatingEntries.delete(name);
-        button.disabled = false;
+
+    #wbv-root .wbv-detail {
+        align-items: flex-start;
     }
-}
 
-async function enterReader(name) {
-    if (!name) return;
-    state.selected = name;
-    state.reader.open = true;
-    state.reader.name = name;
-    state.reader.query = '';
-    state.reader.group = null;
-    state.reader.openUids = [];
-    state.reader.drafts.clear();
-    if (refs.tocList) refs.tocList.replaceChildren();
-    state.reader.loading = true;
-    state.reader.data = null;
-    if (refs.tocSearch) refs.tocSearch.value = '';
-    scope?.classList.add('wbv-reading');
-    renderReader();
-
-    try {
-        state.reader.data = await adapter.openBook(name);
-        state.selectedData = state.reader.data;
-    } catch (error) {
-        console.error('[WBV] 打开书页失败', error);
+    #wbv-root .wbv-mini {
+        width: 48px;
     }
 
-    state.reader.loading = false;
-    renderReader();
-    renderTop();
-    root.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-function exitReader() {
-    state.reader.open = false;
-    state.reader.name = null;
-    state.reader.data = null;
-    state.reader.openUids = [];
-    state.reader.drafts.clear();
-    if (refs.tocList) refs.tocList.replaceChildren();
-    scope?.classList.remove('wbv-reading');
-    renderTop();
-    renderShelf();
-    toast('回到书架');
-}
-
-async function refreshReader({ silent = false } = {}) {
-    const name = state.reader.name;
-    if (!name) return;
-    state.reader.loading = true;
-    renderReader();
-    try {
-        let data = await adapter.refreshBook?.(name);
-        if (!data) data = await adapter.openBook(name);
-        state.reader.data = data || state.reader.data;
-        state.selectedData = state.reader.data;
-        if (!silent) toast('目录已刷新');
-    } catch (error) {
-        console.error('[WBV] 刷新目录失败', error);
-        if (!silent) toast('刷新失败');
+    #wbv-root .wbv-chip {
+        height: 26px;
+        padding: 0 8px;
+        font-size: 11px;
     }
-    state.reader.loading = false;
-    renderReader();
-}
-
-/** 保存一张展开的条目卡片：收集字段 -> 写回世界书 -> 用最新数据重绘 */
-async function saveEntryFromCard(uid, el) {
-    const name = state.reader.name;
-    const card = el?.closest('.wbv-entry-editor');
-    if (!name || !card || uid === undefined) return;
-    const patch = collectEntryPatch(card);
-    try {
-        const data = await adapter.saveEntry?.(name, uid, patch);
-        if (!data) {
-            toast('保存失败，条目可能已不存在');
-            return;
-        }
-        state.reader.data = data;
-        state.selectedData = data;
-        state.reader.drafts.delete(uid);
-        const current = refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`);
-        current?.classList.remove('is-dirty');
-        renderTocList();
-        renderReaderHead();
-        renderShelf();
-        toast('已保存');
-    } catch (error) {
-        console.error('[WBV] 保存条目失败', error);
-        toast('保存失败，请重试');
+
+    #wbv-root .wbv-toc-badge {
+        display: none;
     }
 }
 
-async function deleteEntryFromCard(uid) {
-    const name = state.reader.name;
-    if (!name || uid === undefined) return;
-    const entry = state.reader.data?.entries?.[uid];
-    const ok = await confirmDialog({
-        title: '删除条目',
-        text: `确定删除「${entry ? entryTitle(entry) : `条目 ${uid}`}」吗？这个操作不能撤销。`,
-        confirm: '删除',
-        danger: true,
-    });
-    if (!ok) return;
-    try {
-        const data = await adapter.deleteEntry?.(name, uid);
-        if (!data || Object.hasOwn(data.entries || {}, uid)) return toast('删除失败，条目未移除');
-        state.reader.data = data;
-        state.selectedData = data;
-        const { groups, members } = entryGroupsOf(name);
-        let groupsSaved = true;
-        if (Object.hasOwn(members, uid)) {
-            const next = { __proto__: null, ...members };
-            delete next[uid];
-            groupsSaved = saveEntryGroups(name, groups, next);
-        }
-        state.reader.openUids = state.reader.openUids.filter((id) => id !== uid);
-        refs.tocList?.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"]`)?.classList.remove('is-dirty');
-        state.reader.drafts.delete(uid);
-        renderTocList();
-        renderReaderHead();
-        renderShelf();
-        toast(groupsSaved ? '条目已删除' : '条目已删除，但本地分组未能更新');
-    } catch (error) {
-        console.error('[WBV] 删除条目失败', error);
-        toast('删除失败，请重试');
+@media (orientation: landscape) and (min-width: 768px) and (pointer: coarse) {
+    #wbv-root .wbv-grid {
+        gap: 24px;
+        padding-inline: 16px;
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* 原版模式：彻底恢复原版界面，右上角留「回到书架」胶囊                  */
-/* ------------------------------------------------------------------ */
-
-let backToShelfBtn = null;
-
-/** 在原版面板右上角挂一个浮动胶囊，随时切回书架模式 */
-function mountBackToShelfButton() {
-    if (!scope || (backToShelfBtn && backToShelfBtn.isConnected)) return;
-    backToShelfBtn = document.createElement('button');
-    backToShelfBtn.type = 'button';
-    backToShelfBtn.className = 'wbv-back-shelf';
-    backToShelfBtn.textContent = '书架模式';
-    backToShelfBtn.title = '回到书架模式';
-    backToShelfBtn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        exitOriginalMode();
-    });
-    scope.appendChild(backToShelfBtn);
-}
-
-function enterOriginalMode() {
-    if (state.sorting && !toggleSortMode()) return;
-    if (state.reader.open) exitReader();
-    state.originalSettings = true;
-    writeSetting('originalMode', true);
-    scope?.classList.remove('wbv-reading');
-    scope?.classList.add('wbv-original');
-    document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-    renderToolbar();
-    toast('已恢复原版界面，右上角可切回书架');
-}
-
-function exitOriginalMode() {
-    state.originalSettings = false;
-    writeSetting('originalMode', false);
-    scope?.classList.remove('wbv-original');
-    document.getElementById('wiTopBlock')?.classList.add('wbv-original-hidden');
-    renderToolbar();
-    refreshBindingStatus();
-    toast('回到书架模式');
-}
-
-async function toggleEntry(uid) {
-    const name = state.reader.name;
-    if (!name || uid === undefined) return;
-    try {
-        const data = await adapter.toggleEntry?.(name, uid);
-        if (data) {
-            state.reader.data = data;
-            state.selectedData = data;
-        }
-        renderTocList();
-        renderReaderHead();
-        renderShelf();
-        renderTop();
-    } catch (error) {
-        console.error('[WBV] 切换条目失败', error);
-        toast('切换失败，请重试');
-    }
+/* 原版设置默认收起 */
+#wiTopBlock.wbv-original-hidden {
+    display: none !important;
 }
 
-/* ------------------------------------------------------------------ */
-/* 封面裁切                                                            */
-/* ------------------------------------------------------------------ */
+/* ---------- 排序手势与跨层投放 ---------- */
 
-function handleCoverFile(file) {
-    if (!file.type.startsWith('image/')) {
-        toast('请选择图片文件');
-        return;
-    }
-    if (file.size > 16 * 1024 * 1024) {
-        toast('图片太大，请选 16MB 以内的图片');
-        return;
-    }
+#wbv-root [data-act='sort'],
+#wbv-root [data-act='book-model'],
+#wbv-root [data-act='independent-book-model'] {
+    border-radius: 999px;
+}
 
-    const name = state.selected;
-    const model = bookModelOf(state.bookModel);
-    const mountedRoot = root;
-    const reader = new FileReader();
-    reader.onload = () => {
-        const url = String(reader.result || '');
-        if (!url || root !== mountedRoot) return;
-        openCropper(url, model).then((result) => {
-            if (!result || root !== mountedRoot || !state.books.some((book) => book.name === name)) return;
-            state.covers[name] = result.dataUrl;
-            if (!state.spines[name]) {
-                state.spines[name] = result.color;
-                writeJson(KEYS.spines, state.spines);
-            }
-            if (!state.colors[name]) state.colors[name] = { i: 0, locked: false };
-            state.colors[name].locked = true;
-            writeJson(KEYS.covers, state.covers);
-            writeJson(KEYS.colors, state.colors);
-            renderShelf();
-            if (state.reader.open) renderReaderHead();
-            toast('封面已保存，侧封颜色已锁定');
-        });
-    };
-    reader.readAsDataURL(file);
-}
-
-async function openCropper(dataUrl, model) {
-    const { close, body, onDismiss } = openModal(`
-        <h3>裁切书籍封面</h3>
-        <p>拖动图片调整位置，双指或滑杆缩放。当前书模「${model.name}」的封面比例为 ${model.width}:${model.height}（宽 : 高）。</p>
-        <div class="wbv-crop-stage" style="--wbv-book-ratio:${model.width} / ${model.height};--wbv-book-shape:${model.width / model.height}">
-            <canvas></canvas>
-            <div class="wbv-crop-frame"></div>
-            <div class="wbv-crop-empty" data-role="crop-empty">载入图片中...</div>
-        </div>
-        <div class="wbv-crop-tools">
-            <span class="wbv-crop-label">缩放</span>
-            <input type="range" min="1" max="4" step="0.01" value="1" data-role="crop-zoom">
-            <button class="wbv-btn" type="button" data-role="crop-reset">重置</button>
-        </div>
-        <p class="wbv-file-note">封面会压缩保存在这台设备的浏览器里</p>
-        <div class="wbv-modal-actions">
-            <button type="button" data-role="crop-cancel">取消</button>
-            <button type="button" class="primary" data-role="crop-ok">使用这张封面</button>
-        </div>
-    `, 'wbv-modal-crop');
-
-    const stage = body.querySelector('.wbv-crop-stage');
-    const canvas = body.querySelector('canvas');
-    const empty = body.querySelector('[data-role="crop-empty"]');
-    const zoomInput = body.querySelector('[data-role="crop-zoom"]');
-    const resetBtn = body.querySelector('[data-role="crop-reset"]');
-    const cancelBtn = body.querySelector('[data-role="crop-cancel"]');
-    const okBtn = body.querySelector('[data-role="crop-ok"]');
-
-    return new Promise((resolve) => {
-        let settled = false;
-        const resizeObserver = new ResizeObserver(() => {
-            if (!settled) measure();
-        });
-        const finish = (value) => {
-            if (settled) return;
-            settled = true;
-            resizeObserver.disconnect();
-            close();
-            resolve(value);
-        };
-
-        const image = new Image();
-        let ready = false;
-        let stageW = 0;
-        let stageH = 0;
-        let baseScale = 1;
-        let zoom = 1;
-        let offsetX = 0;
-        let offsetY = 0;
-        let dpr = 1;
-
-        const ctx = canvas.getContext('2d');
-        const pointers = new Map();
-        let gesture = null;
-
-        function clampOffsets() {
-            const scale = baseScale * zoom;
-            const maxX = Math.max(0, (image.width * scale - stageW) / 2);
-            const maxY = Math.max(0, (image.height * scale - stageH) / 2);
-            offsetX = clamp(offsetX, -maxX, maxX);
-            offsetY = clamp(offsetY, -maxY, maxY);
-        }
-
-        function draw() {
-            if (!ready) return;
-            const scale = baseScale * zoom;
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.save();
-            ctx.translate(stageW / 2 + offsetX, stageH / 2 + offsetY);
-            ctx.scale(scale, scale);
-            ctx.drawImage(image, -image.width / 2, -image.height / 2);
-            ctx.restore();
-        }
-
-        function measure() {
-            const rect = stage.getBoundingClientRect();
-            stageW = rect.width;
-            stageH = rect.height;
-            dpr = Math.min(2, globalThis.devicePixelRatio || 1);
-            canvas.width = Math.round(stageW * dpr);
-            canvas.height = Math.round(stageH * dpr);
-            baseScale = Math.max(stageW / image.width, stageH / image.height);
-            clampOffsets();
-            draw();
-        }
-
-        function setZoom(nextZoom, anchorX, anchorY) {
-            if (!ready) return;
-            const previous = baseScale * zoom;
-            const next = baseScale * clamp(nextZoom, 1, 4);
-            if (anchorX !== undefined && anchorY !== undefined) {
-                offsetX = anchorX - (anchorX - offsetX) * (next / previous);
-                offsetY = anchorY - (anchorY - offsetY) * (next / previous);
-            }
-            zoom = clamp(nextZoom, 1, 4);
-            zoomInput.value = String(zoom);
-            clampOffsets();
-            draw();
-        }
-
-        image.onload = () => {
-            if (settled) return;
-            ready = true;
-            empty.style.display = 'none';
-            measure();
-            resizeObserver.observe(stage);
-        };
-        image.onerror = () => {
-            empty.textContent = '图片读取失败';
-        };
-        image.src = dataUrl;
-
-        const onPointerDown = (event) => {
-            if (!ready) return;
-            stage.setPointerCapture?.(event.pointerId);
-            pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-            if (pointers.size === 1) {
-                gesture = {
-                    type: 'drag',
-                    startX: event.clientX,
-                    startY: event.clientY,
-                    offsetX,
-                    offsetY,
-                };
-            } else if (pointers.size === 2) {
-                const [a, b] = [...pointers.values()];
-                gesture = {
-                    type: 'pinch',
-                    distance: Math.hypot(a.x - b.x, a.y - b.y),
-                    zoom,
-                };
-            }
-        };
-
-        const onPointerMove = (event) => {
-            if (!pointers.has(event.pointerId) || !gesture) return;
-            pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-            if (gesture.type === 'drag' && pointers.size === 1) {
-                offsetX = gesture.offsetX + (event.clientX - gesture.startX);
-                offsetY = gesture.offsetY + (event.clientY - gesture.startY);
-                clampOffsets();
-                draw();
-            } else if (gesture.type === 'pinch' && pointers.size === 2) {
-                const [a, b] = [...pointers.values()];
-                const distance = Math.hypot(a.x - b.x, a.y - b.y);
-                if (gesture.distance > 0) {
-                    setZoom(gesture.zoom * (distance / gesture.distance));
-                }
-            }
-        };
-
-        const onPointerUp = (event) => {
-            pointers.delete(event.pointerId);
-            if (!pointers.size) {
-                gesture = null;
-            } else if (pointers.size === 1) {
-                const [p] = [...pointers.values()];
-                gesture = {
-                    type: 'drag',
-                    startX: p.x,
-                    startY: p.y,
-                    offsetX,
-                    offsetY,
-                };
-            }
-        };
-
-        stage.addEventListener('pointerdown', onPointerDown);
-        stage.addEventListener('pointermove', onPointerMove);
-        stage.addEventListener('pointerup', onPointerUp);
-        stage.addEventListener('pointercancel', onPointerUp);
-
-        stage.addEventListener('wheel', (event) => {
-            if (!ready) return;
-            event.preventDefault();
-            setZoom(zoom - event.deltaY * 0.0015);
-        }, { passive: false });
-
-        zoomInput.addEventListener('input', () => {
-            setZoom(Number(zoomInput.value));
-        });
-
-        resetBtn.addEventListener('click', () => {
-            zoom = 1;
-            offsetX = 0;
-            offsetY = 0;
-            zoomInput.value = '1';
-            clampOffsets();
-            draw();
-        });
-
-        cancelBtn.addEventListener('click', () => finish(null));
-
-        okBtn.addEventListener('click', () => {
-            if (!ready) return;
-            try {
-                const outputScale = Math.round(784 / model.height);
-                const outW = model.width * outputScale;
-                const outH = model.height * outputScale;
-                const out = document.createElement('canvas');
-                out.width = outW;
-                out.height = outH;
-                const outCtx = out.getContext('2d');
-                const factor = outW / stageW;
-                outCtx.fillStyle = '#ffffff';
-                outCtx.fillRect(0, 0, outW, outH);
-                outCtx.save();
-                outCtx.translate(outW / 2 + offsetX * factor, outH / 2 + offsetY * factor);
-                const scale = baseScale * zoom * factor;
-                outCtx.scale(scale, scale);
-                outCtx.drawImage(image, -image.width / 2, -image.height / 2);
-                outCtx.restore();
-
-                const sample = document.createElement('canvas');
-                sample.width = 24;
-                sample.height = 24;
-                const sampleCtx = sample.getContext('2d');
-                sampleCtx.drawImage(out, 0, 0, 24, 24);
-                const pixels = sampleCtx.getImageData(0, 0, 24, 24).data;
-                let r = 0;
-                let g = 0;
-                let b = 0;
-                let count = 0;
-                for (let i = 0; i < pixels.length; i += 4) {
-                    r += pixels[i];
-                    g += pixels[i + 1];
-                    b += pixels[i + 2];
-                    count += 1;
-                }
-                const color = pastelize([r / count, g / count, b / count]);
-
-                finish({
-                    dataUrl: out.toDataURL('image/jpeg', 0.86),
-                    color,
-                });
-            } catch (error) {
-                console.error('[WBV] 裁切失败', error);
-                toast('裁切失败，请换一张图片试试');
-            }
-        });
-
-        onDismiss(() => finish(null));
-        cancelBtn.focus({ preventScroll: true });
-    });
-}
-
-/* ------------------------------------------------------------------ */
-/* 弹窗与提示                                                          */
-/* ------------------------------------------------------------------ */
-
-// 将弹窗、提示条和拖动预览挂到抽屉外，避免被抽屉裁切。
-let portal = null;
-
-function ensurePortal() {
-    if (portal && portal.isConnected) return portal;
-    portal = document.getElementById('wbv-portal');
-    if (!portal) {
-        portal = document.createElement('div');
-        portal.id = 'wbv-portal';
-        document.body.appendChild(portal);
-    }
-    // portal 是懒创建的，初始化那会儿还不存在，这里补一次强调色
-    applyAccent();
-    return portal;
-}
-
-let dismissPanelDialog = null;
-
-function openModal(innerHtml, extraClass = '') {
-    dismissPanelDialog?.();
-    const trigger = document.activeElement;
-    const body = document.createElement('dialog');
-    body.className = `wbv-modal ${extraClass}`.trim();
-    body.innerHTML = innerHtml;
-    const heading = body.querySelector('h3');
-    if (heading) {
-        heading.id ||= 'wbv-modal-title';
-        body.setAttribute('aria-labelledby', heading.id);
-    }
-    let onCancel;
-    const dismiss = () => onCancel ? onCancel() : close();
-    const close = () => {
-        if (dismissPanelDialog !== dismiss) return;
-        dismissPanelDialog = null;
-        body.close();
-        body.remove();
-        if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-    };
-    body.addEventListener('keydown', (event) => {
-        // Esc 由原生 dialog 处理，避免酒馆同时响应并关闭抽屉。
-        if (event.key === 'Escape') event.stopPropagation();
-    });
-    body.addEventListener('cancel', (event) => {
-        event.preventDefault();
-        dismiss();
-    });
-    body.addEventListener('close', () => {
-        if (dismissPanelDialog === dismiss) dismiss();
-    });
-    ensurePortal().appendChild(body);
-    body.showModal();
-    dismissPanelDialog = dismiss;
-    return { body, close, onDismiss: (callback) => { onCancel = callback; } };
-}
-
-function chooseBookModel() {
-    const { body, close } = openModal(`
-        <h3>选择书模</h3>
-        <p>左右切换预览，保存后应用到所有书的正面及阅读页顶部小书。已上传的封面会保留。</p>
-        <div class="wbv-model-carousel">
-            <button type="button" data-role="model-prev" aria-label="上一款书模">‹</button>
-            <div class="wbv-model-preview" data-role="model-preview"></div>
-            <button type="button" data-role="model-next" aria-label="下一款书模">›</button>
-        </div>
-        <div class="wbv-model-info" aria-live="polite" aria-atomic="true">
-            <strong data-role="model-name"></strong>
-            <p data-role="model-ratio"></p>
-            <p data-role="model-description"></p>
-            <p data-role="model-position"></p>
-        </div>
-        <p class="wbv-model-error" data-role="model-error" role="alert" hidden></p>
-        <div class="wbv-modal-actions">
-            <button type="button" data-role="model-cancel">取消</button>
-            <button type="button" class="primary" data-role="model-save">保存书模</button>
-        </div>
-    `, 'wbv-modal-model');
-    const get = (role) => body.querySelector(`[data-role="model-${role}"]`);
-    const preview = get('preview');
-    const name = get('name');
-    const ratio = get('ratio');
-    const description = get('description');
-    const position = get('position');
-    const error = get('error');
-    const sample = state.selected ? bookCoverOptions(state.selected) : {};
-    let index = BOOK_MODELS.indexOf(bookModelOf(state.bookModel));
-
-    const render = () => {
-        const model = BOOK_MODELS[index];
-        preview.innerHTML = bookFaceHtml(model, { ...sample, className: 'wbv-model-sample' });
-        name.textContent = model.name;
-        ratio.textContent = `封面比例（宽 : 高）${model.width}:${model.height}`;
-        description.textContent = model.description;
-        position.textContent = `${index + 1} / ${BOOK_MODELS.length}${model.id === state.bookModel ? ' · 当前使用' : ''}`;
-        error.hidden = true;
-    };
-    const step = (direction) => {
-        index = (index + direction + BOOK_MODELS.length) % BOOK_MODELS.length;
-        render();
-    };
-    get('prev').addEventListener('click', () => step(-1));
-    get('next').addEventListener('click', () => step(1));
-    body.addEventListener('keydown', (event) => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-        event.preventDefault();
-        event.stopPropagation();
-        step(event.key === 'ArrowLeft' ? -1 : 1);
-    });
-    get('cancel').addEventListener('click', close);
-    get('save').addEventListener('click', () => {
-        const model = BOOK_MODELS[index];
-        if (!writeSetting('bookModel', model.id)) {
-            error.textContent = '书模未保存，请检查浏览器存储后重试。';
-            error.hidden = false;
-            return;
-        }
-        state.bookModel = model.id;
-        close();
-        renderShelf();
-        renderReaderHead();
-        toast(`已使用「${model.name}」书模`);
-    });
-    render();
-}
-
-async function editBookColor(name, trigger) {
-    const initialColor = normalizeHexColor(state.mode === 'grid' ? coverColor(name) : spineColor(name)) || '#ffffff';
-    const { onDismiss, body, close } = openModal(`
-        <form class="wbv-color-form">
-            <h3>书本配色</h3>
-            <div data-role="color-picker">
-                <p>为「${esc(name)}」选择一种颜色，再选择要变色的部位。</p>
-                <label class="wbv-color-option wbv-color-field">
-                    <span>颜色</span>
-                    <input type="color" data-role="book-color" value="${esc(initialColor)}" aria-label="选择颜色">
-                    <input class="wbv-color-code" type="text" data-role="color-hex" value="${esc(initialColor.toUpperCase())}"
-                        maxlength="7" inputmode="text" autocomplete="off" spellcheck="false" aria-label="颜色编码">
-                </label>
-                <p class="wbv-color-error" data-role="color-error" role="alert" hidden>请输入有效的 HEX 编码，例如 #A1B2C3。</p>
-            </div>
-            <div data-role="color-scope" hidden>
-                <p>请选择要变色的部位。未勾选的部位保持原色。</p>
-                <label class="wbv-color-option"><input type="checkbox" name="spine">书脊（侧面）</label>
-                <label class="wbv-color-option"><input type="checkbox" name="cover">正面封面</label>
-            </div>
-            <div class="wbv-modal-actions">
-                <button type="button" data-role="color-cancel">取消</button>
-                <button type="submit" class="primary" data-role="color-confirm">确认颜色</button>
-            </div>
-            <div class="wbv-color-favorites" data-role="color-favorites">
-                <div class="wbv-palette-save-row">
-                    <button class="wbv-btn" type="button" data-role="save-palette">＋ 保存当前配色</button>
-                </div>
-                <section class="wbv-saved-palettes" aria-label="已保存的配色">
-                    <div class="wbv-saved-palettes-heading">已保存配色 <small>点击卡片使用，点击上方 × 删除</small></div>
-                    <div class="wbv-palette-list" data-role="saved-palettes" role="list"></div>
-                </section>
-            </div>
-        </form>
-    `);
-    const form = body.querySelector('form');
-    const picker = form.querySelector('[data-role="color-picker"]');
-    const scope = form.querySelector('[data-role="color-scope"]');
-    const favorites = form.querySelector('[data-role="color-favorites"]');
-    const input = form.querySelector('[data-role="book-color"]');
-    const hexInput = form.querySelector('[data-role="color-hex"]');
-    const colorError = form.querySelector('[data-role="color-error"]');
-    const paletteList = form.querySelector('[data-role="saved-palettes"]');
-    const savePaletteButton = form.querySelector('[data-role="save-palette"]');
-    const ok = form.querySelector('[data-role="color-confirm"]');
-    const cancel = form.querySelector('[data-role="color-cancel"]');
-    const { spine, cover } = form.elements;
-
-    const renderSavedPalettes = () => {
-        if (!state.palettes.length) {
-            paletteList.innerHTML = '<div class="wbv-palette-empty">还没有保存的配色</div>';
-            return;
-        }
-        paletteList.innerHTML = state.palettes.map((color) => `
-            <div class="wbv-palette-item" role="listitem">
-                <button class="wbv-palette-delete" type="button" data-color="${esc(color)}" aria-label="删除配色 ${esc(color)}" title="删除配色">×</button>
-                <button class="wbv-palette-select" type="button" data-color="${esc(color)}" aria-label="使用配色 ${esc(color)}" title="使用 ${esc(color)}">
-                    <span class="wbv-palette-swatch" style="--wbv-swatch:${esc(color)}"></span>
-                    <span class="wbv-palette-code">${esc(color.toUpperCase())}</span>
-                </button>
-            </div>
-        `).join('');
-    };
-
-    const syncFromHex = ({ showError = false, format = false } = {}) => {
-        const color = normalizeHexColor(hexInput.value);
-        const valid = Boolean(color);
-        savePaletteButton.disabled = !valid;
-        hexInput.setAttribute('aria-invalid', String(!valid));
-        colorError.hidden = !showError || valid;
-        if (valid) {
-            input.value = color;
-            if (format) hexInput.value = color.toUpperCase();
-        }
-        return color;
-    };
-
-    const setColor = (value) => {
-        const color = normalizeHexColor(value);
-        if (!color) return;
-        input.value = color;
-        hexInput.value = color.toUpperCase();
-        savePaletteButton.disabled = false;
-        hexInput.setAttribute('aria-invalid', 'false');
-        colorError.hidden = true;
-    };
-
-    const saveCurrentPalette = () => {
-        const color = syncFromHex({ showError: true, format: true });
-        if (!color) return;
-        if (state.palettes.some((item) => item.toLowerCase() === color)) {
-            toast('这个配色已经保存');
-            return;
-        }
-        const next = [...state.palettes, color];
-        if (!writeJson(KEYS.palettes, next)) {
-            toast('配色保存失败，浏览器存储可能已满');
-            return;
-        }
-        state.palettes = next;
-        renderSavedPalettes();
-        toast('配色已保存');
-    };
-
-    renderSavedPalettes();
-    syncFromHex({ format: true });
-    input.addEventListener('input', () => setColor(input.value));
-    hexInput.addEventListener('input', () => syncFromHex());
-    hexInput.addEventListener('change', () => syncFromHex({ showError: true, format: true }));
-    savePaletteButton.addEventListener('click', saveCurrentPalette);
-    paletteList.addEventListener('click', (event) => {
-        const deleteButton = event.target.closest('.wbv-palette-delete');
-        if (deleteButton) {
-            const color = normalizeHexColor(deleteButton.dataset.color);
-            const next = state.palettes.filter((item) => item.toLowerCase() !== color);
-            if (!writeJson(KEYS.palettes, next)) {
-                toast('删除失败，请检查浏览器存储');
-                return;
-            }
-            state.palettes = next;
-            renderSavedPalettes();
-            return;
-        }
-        const selectButton = event.target.closest('.wbv-palette-select');
-        if (selectButton) setColor(selectButton.dataset.color);
-    });
-
-    const result = await new Promise((resolve) => {
-        const finish = (value) => {
-            close();
-            resolve(value);
-        };
-        form.addEventListener('submit', (event) => {
-            event.preventDefault();
-            const color = syncFromHex({ showError: true, format: true });
-            if (!color) {
-                hexInput.focus();
-                return;
-            }
-            if (scope.hidden) {
-                picker.hidden = true;
-                scope.hidden = false;
-                favorites.hidden = true;
-                ok.textContent = '应用颜色';
-                ok.disabled = true;
-                spine.focus();
-            } else if (spine.checked || cover.checked) {
-                finish({ color, spine: spine.checked, cover: cover.checked });
-            }
-        });
-        scope.addEventListener('change', () => {
-            ok.disabled = !spine.checked && !cover.checked;
-        });
-        cancel.addEventListener('click', () => finish(null));
-        onDismiss(() => finish(null));
-        body.addEventListener('keydown', (event) => {
-            if (event.key === 'Tab') {
-                const fields = (scope.hidden
-                    ? [input, hexInput, savePaletteButton, ...paletteList.querySelectorAll('button'), cancel, ok]
-                    : [spine, cover, cancel, ok])
-                    .filter((field) => !field.disabled && !field.hidden);
-                const first = fields[0];
-                const last = fields.at(-1);
-                if (event.shiftKey ? event.target === first : event.target === last) {
-                    event.preventDefault();
-                    (event.shiftKey ? last : first).focus();
-                }
-            }
-        });
-        hexInput.focus();
-        hexInput.select();
-    });
-    if (result && root && state.books.some((book) => book.name === name)) {
-        let saved = true;
-        if (result.spine) {
-            const spines = { ...state.spines, [name]: result.color };
-            if (writeJson(KEYS.spines, spines)) state.spines = spines;
-            else saved = false;
-        }
-        if (result.cover) {
-            const colors = { ...state.colors, [name]: { ...state.colors[name], coverColor: result.color } };
-            if (writeJson(KEYS.colors, colors)) state.colors = colors;
-            else saved = false;
-        }
-        renderShelf();
-        if (state.reader.open) renderReaderHead();
-        toast(saved ? '书本配色已保存' : '部分配色未能保存，请检查浏览器存储');
-    }
-    if (trigger.isConnected) trigger.focus();
-    else if (state.selected === name) root?.querySelector('[data-act="book-color"]')?.focus();
-}
-
-function groupChoiceHtml(group, active) {
-    return `<button type="button" class="wbv-choice-chip" data-group-choice="${esc(group)}" aria-pressed="${active}">${esc(group)}</button>`;
-}
-
-function openGroupManager(kind, target) {
-    const isBook = kind === 'book';
-    const { body, close } = openModal(`
-        <h3>管理分组</h3>
-        <p>${isBook ? '书架分组' : `${esc(target)} · 条目分组`}。新分组不会自动加入任何内容。</p>
-        <section class="wbv-group-pane">
-            <h4>添加或删除分组</h4>
-            <form class="wbv-group-form">
-                <input type="text" aria-label="新分组名称" placeholder="输入新分组名称" autocomplete="off" required>
-                <button type="submit" class="wbv-choice-chip">新建分组</button>
-            </form>
-            <div class="wbv-choice-strip" data-role="group-admin-list" aria-label="可管理的分组"></div>
-            <div class="wbv-group-confirm" data-role="group-confirm" hidden>
-                <p data-role="group-confirm-text"></p>
-                <div class="wbv-modal-actions">
-                    <button type="button" data-role="group-cancel-delete">取消</button>
-                    <button type="button" class="primary is-danger" data-role="group-confirm-delete">删除分组</button>
-                </div>
-            </div>
-        </section>
-        ${isBook ? `<section class="wbv-group-pane">
-            <h4>为当前世界书选组</h4>
-            <p>${target ? `当前选中：${esc(target)}。点亮即加入，再点一次即移出；可以多选。` : '请先选中一本世界书，再为它选组。'}</p>
-            <div class="wbv-choice-strip" data-role="book-group-choices" aria-label="当前世界书的分组"></div>
-        </section>` : '<p>给条目选组时，请点击该条目开关右侧的「分组」。</p>'}
-        <p class="wbv-group-error" data-role="group-error" role="alert" hidden></p>
-        <div class="wbv-modal-actions"><button type="button" class="primary" data-role="group-done">完成</button></div>
-    `, 'wbv-group-modal');
-    const get = (role) => body.querySelector(`[data-role="${role}"]`);
-    const form = body.querySelector('form');
-    const input = form.querySelector('input');
-    const admin = get('group-admin-list');
-    const choices = get('book-group-choices');
-    const confirmation = get('group-confirm');
-    const confirmDelete = get('group-confirm-delete');
-    const error = get('group-error');
-    let pending = null;
-    const names = () => isBook ? Object.keys(state.groups) : entryGroupsOf(target).groups;
-    const showError = (message = '') => {
-        error.textContent = message;
-        error.hidden = !message;
-    };
-    const setPending = (group) => {
-        pending = group;
-        confirmation.hidden = group === null;
-        if (group !== null) {
-            get('group-confirm-text').textContent = `确定删除「${group}」？只删除分组和归组关系，不删除任何${isBook ? '世界书' : '条目'}。`;
-            get('group-cancel-delete').focus();
-        }
-    };
-    const focusAdmin = (group) => {
-        ([...admin.querySelectorAll('[data-delete-group]')].find((chip) => chip.dataset.deleteGroup === group) || input).focus();
-    };
-    const draw = () => {
-        const groups = names();
-        const adminScroll = admin.scrollLeft;
-        const choiceScroll = choices?.scrollLeft ?? 0;
-        admin.innerHTML = groups.map((group) => `<span class="wbv-group-admin-chip">
-            <span>${esc(group)}</span><button type="button" data-delete-group="${esc(group)}" aria-label="删除分组：${esc(group)}" title="删除分组">×</button>
-        </span>`).join('') || '<p>还没有分组。</p>';
-        admin.scrollLeft = adminScroll;
-        if (choices && target) {
-            choices.innerHTML = groups.map((group) => groupChoiceHtml(group, state.groups[group].includes(target))).join('')
-                || '<p>请先在上方新建分组。</p>';
-            choices.scrollLeft = choiceScroll;
-        }
-    };
-    const writeEntryGroups = (groups, members) => {
-        if (!saveEntryGroups(target, groups, members)) return false;
-        renderTocGroups();
-        renderTocList();
-        return true;
-    };
-    form.addEventListener('submit', (event) => {
-        event.preventDefault();
-        showError();
-        const group = input.value.trim();
-        if (!group || names().includes(group)) {
-            showError(group ? '已有同名分组。' : '请输入分组名称。');
-            input.focus();
-            return;
-        }
-        const saved = isBook ? saveBookGroups({ __proto__: null, ...state.groups, [group]: [] })
-            : writeEntryGroups([...names(), group], entryGroupsOf(target).members);
-        if (!saved) return showError('未能保存分组，请检查浏览器存储后重试。');
-        input.value = '';
-        setPending(null);
-        draw();
-        admin.scrollLeft = admin.scrollWidth;
-        if (choices) choices.scrollLeft = choices.scrollWidth;
-        input.focus();
-    });
-    admin.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-delete-group]');
-        if (button) {
-            showError();
-            setPending(button.dataset.deleteGroup);
-        }
-    });
-    get('group-cancel-delete').addEventListener('click', () => {
-        const group = pending;
-        setPending(null);
-        focusAdmin(group);
-    });
-    confirmDelete.addEventListener('click', () => {
-        if (pending === null) return;
-        showError();
-        let saved;
-        if (isBook) {
-            const next = { __proto__: null, ...state.groups };
-            delete next[pending];
-            saved = saveBookGroups(next);
-        } else {
-            const { groups, members } = entryGroupsOf(target);
-            const next = Object.create(null);
-            for (const [uid, labels] of Object.entries(members)) {
-                const remaining = labels.filter((label) => label !== pending);
-                if (remaining.length) next[uid] = remaining;
-            }
-            saved = writeEntryGroups(groups.filter((label) => label !== pending), next);
-        }
-        if (!saved) return showError('未能删除分组，请检查浏览器存储后重试。');
-        setPending(null);
-        draw();
-        input.focus();
-    });
-    choices?.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-group-choice]');
-        if (!button || !target) return;
-        showError();
-        if (!state.books.some((book) => book.name === target)) return showError('当前世界书已不存在。');
-        const group = button.dataset.groupChoice;
-        const members = state.groups[group];
-        if (!members) return;
-        const active = members.includes(target);
-        const next = { __proto__: null, ...state.groups, [group]: active ? members.filter((name) => name !== target) : [...members, target] };
-        if (!saveBookGroups(next)) return showError('未能保存归组，请检查浏览器存储后重试。');
-        button.setAttribute('aria-pressed', String(!active));
-    });
-    get('group-done').addEventListener('click', close);
-    draw();
-    input.focus({ preventScroll: true });
-}
-
-function openEntryGroupPicker(name, uid) {
-    const { groups, members } = entryGroupsOf(name);
-    const current = new Set(members[uid] || []);
-    const { body, close, onDismiss } = openModal(`
-        <h3>选择条目分组</h3>
-        <p>点亮即加入，再点一次即移出；可以多选。</p>
-        <div class="wbv-choice-strip" aria-label="条目分组">
-            ${groups.map((group) => groupChoiceHtml(group, current.has(group))).join('') || '<p>还没有分组，请在目录下方点「管理分组」新建。</p>'}
-        </div>
-        <p class="wbv-group-error" role="alert" hidden></p>
-        <div class="wbv-modal-actions"><button type="button" class="primary" data-role="group-done">完成</button></div>
-    `, 'wbv-group-modal');
-    const error = body.querySelector('[role="alert"]');
-    let changed = false;
-    const finish = () => {
-        close();
-        if (!changed || state.reader.name !== name) return;
-        renderTocList();
-        const rowButton = refs.tocList?.querySelector(`[data-act="entry-group"][data-uid="${attrSel(uid)}"]`);
-        (rowButton || refs.tocGroups?.querySelector('button.active'))?.focus({ preventScroll: true });
-    };
-    body.addEventListener('click', (event) => {
-        const button = event.target.closest('[data-group-choice]');
-        if (!button) return;
-        const groups = entryGroupsOf(name);
-        const group = button.dataset.groupChoice;
-        if (!groups.groups.includes(group) || !state.reader.data?.entries?.[uid]) return;
-        const next = new Set(groups.members[uid] || []);
-        if (next.has(group)) next.delete(group);
-        else next.add(group);
-        const map = { __proto__: null, ...groups.members };
-        if (next.size) map[uid] = [...next];
-        else delete map[uid];
-        if (!saveEntryGroups(name, groups.groups, map)) {
-            error.textContent = '未能保存归组，请检查浏览器存储后重试。';
-            error.hidden = false;
-            return;
-        }
-        changed = true;
-        error.hidden = true;
-        button.setAttribute('aria-pressed', String(next.has(group)));
-    });
-    body.querySelector('[data-role="group-done"]').addEventListener('click', finish);
-    onDismiss(finish);
-}
-
-function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定', validate }) {
-    const { body, close, onDismiss } = openModal(`
-        <form>
-            <h3>${esc(title)}</h3>
-            <p>${esc(text)}</p>
-            <input type="text" aria-label="${esc(title)}" placeholder="${esc(placeholder)}" value="${esc(value)}">
-            <p data-role="prompt-error" role="alert" hidden></p>
-            <div class="wbv-modal-actions">
-                <button type="button" data-role="prompt-cancel">取消</button>
-                <button type="submit" class="primary">${esc(confirm)}</button>
-            </div>
-        </form>
-    `);
-    const form = body.querySelector('form');
-    const input = form.querySelector('input');
-    const ok = form.querySelector('[type="submit"]');
-    const errorNode = form.querySelector('[data-role="prompt-error"]');
-    return new Promise((resolve) => {
-        let settled = false;
-        const finish = (value) => {
-            if (settled) return;
-            settled = true;
-            close();
-            resolve(value);
-        };
-        onDismiss(() => finish(null));
-        form.querySelector('[data-role="prompt-cancel"]').addEventListener('click', () => finish(null));
-        form.addEventListener('submit', async (event) => {
-            event.preventDefault();
-            if (ok.disabled) return;
-            ok.disabled = true;
-            try {
-                finish(validate ? await validate(input.value) : input.value);
-            } catch (error) {
-                if (!settled) {
-                    errorNode.textContent = error.message;
-                    errorNode.hidden = false;
-                    ok.disabled = false;
-                    input.focus();
-                }
-            }
-        });
-        input.focus({ preventScroll: true });
-        input.select();
-    });
-}
-
-function confirmDialog({ title, text, confirm = '确定', danger = false }) {
-    const { body, close, onDismiss } = openModal(`
-        <h3>${esc(title)}</h3>
-        <p>${esc(text)}</p>
-        <div class="wbv-modal-actions">
-            <button type="button" data-role="confirm-cancel">取消</button>
-            <button type="button" class="primary ${danger ? 'is-danger' : ''}" data-role="confirm-ok">${esc(confirm)}</button>
-        </div>
-    `);
-    const ok = body.querySelector('[data-role="confirm-ok"]');
-    const cancel = body.querySelector('[data-role="confirm-cancel"]');
-    return new Promise((resolve) => {
-        const finish = (result) => {
-            close();
-            resolve(result);
-        };
-        onDismiss(() => finish(false));
-        ok.addEventListener('click', () => finish(true));
-        cancel.addEventListener('click', () => finish(false));
-        cancel.focus({ preventScroll: true });
-    });
-}
-
-let toastTimer = null;
-function toast(message) {
-    const host = ensurePortal();
-    let node = host.querySelector('.wbv-toast');
-    if (!node) {
-        node = document.createElement('div');
-        node.className = 'wbv-toast';
-        host.appendChild(node);
-    }
-    node.textContent = message;
-    requestAnimationFrame(() => node.classList.add('show'));
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => node.classList.remove('show'), 2100);
-}
-
-/* ------------------------------------------------------------------ */
-/* SillyTavern 适配器                                                  */
-/* ------------------------------------------------------------------ */
-
-function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename }) {
-    let booksChangedCallback = null;
-    let bookUpdatedCallback = null;
-    let drawerCallback = null;
-    let observer = null;
-    let drawerObserver = null;
-
-    const worldNames = () => {
-        if (Array.isArray(worldInfo.world_names)) return [...worldInfo.world_names];
-        return [...document.querySelectorAll('#world_info option')]
-            .filter((option) => option.value !== '')
-            .map((option) => option.textContent || '');
-    };
-
-    // 全局选择、角色绑定和聊天元数据彼此独立，不用界面选中状态推断全局。
-    const globalNames = () => new Set(Array.isArray(worldInfo.selected_world_info) ? worldInfo.selected_world_info : []);
-
-    function getBindings() {
-        const names = worldNames();
-        const globals = globalNames();
-        const context = globalThis.SillyTavern?.getContext?.();
-        const chatId = script.getCurrentChatId?.() ?? context?.chatId;
-        const hasChat = chatId !== undefined && chatId !== null && chatId !== '';
-        const characters = script.characters ?? context?.characters ?? [];
-        const currentId = script.this_chid ?? context?.characterId;
-        // 群聊没有固定的当前角色；不将轮流回复或查看角色卡误认成单聊。
-        const current = hasChat && !context?.groupId ? characters[currentId] : null;
-        const metadata = script.chat_metadata ?? context?.chatMetadata;
-        const chatBook = hasChat ? metadata?.[worldInfo.METADATA_KEY ?? 'world_info'] : null;
-        const known = new Map(names.map((name) => [name, {
-            global: globals.has(name), characters: [], currentCharacter: false,
-            chatName: name === chatBook ? String(chatId) : '',
-        }]));
-        const lore = Array.isArray(worldInfo.world_info?.charLore) ? worldInfo.world_info.charLore : [];
-        const extrasByFile = new Map(lore.filter((item) => item && Array.isArray(item.extraBooks))
-            .map(({ name, extraBooks }) => [name, new Set(extraBooks)]));
-
-        for (const character of characters) {
-            const avatar = character?.avatar;
-            if (!avatar) continue;
-            const file = getCharaFilename?.(null, { manualAvatarKey: avatar }) ?? avatar.replace(/\.[^/.]+$/, '');
-            // 原版角色卡的直接绑定和附加绑定都归为「角色书」。
-            const main = character.data?.extensions?.world;
-            const extras = extrasByFile.get(file);
-            const books = new Set(extras);
-            if (main) books.add(main);
-            if (character === current && chatBook) books.add(chatBook);
-            for (const name of books) {
-                const binding = known.get(name);
-                if (!binding) continue;
-                const roleBook = name === main || Boolean(extras?.has(name));
-                const isCurrentCharacter = character === current;
-                binding.characters.push({
-                    name: character.name || file,
-                    roleBook,
-                    chatBook: isCurrentCharacter && name === chatBook,
-                });
-                if (isCurrentCharacter && roleBook) binding.currentCharacter = true;
-            }
-        }
-        return known;
-    }
+#wbv-sort-hint {
+    margin: 0 0 8px;
+    color: var(--wbv-ink-2);
+    font-size: 11.5px;
+}
 
-    const editorSelect = () => document.getElementById('world_editor_select');
-
-    async function openBook(name) {
-        const index = worldNames().indexOf(name);
-        const select = editorSelect();
-        if (index >= 0 && select && select.value !== String(index)) {
-            select.value = String(index);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-        return await worldInfo.loadWorldInfo(name);
-    }
+#wbv-root.wbv-sorting [data-book] {
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    cursor: grab;
+}
 
-    async function waitForEditor(name) {
-        await openBook(name);
-        await sleep(180);
-    }
+#wbv-root.wbv-sorting .wbv-shelf-row {
+    justify-content: safe center;
+}
 
-    async function availableName(value, previous) {
-        const input = value.trim();
-        if (!input) throw new Error('请输入世界书名称');
-        if (input === previous) return null;
-        const name = await getSanitizedFilename(input);
-        if (!name || name === '.' || name === '..') throw new Error('这个名称不可用，请换一个');
-        if (worldNames().some((existing) => equalsIgnoreCaseAndAccents(existing, name))) {
-            throw new Error('已有同名世界书，请换一个名称');
-        }
-        return name;
-    }
+#wbv-root.wbv-sorting .wbv-pager button {
+    width: 36px;
+    height: 34px;
+}
 
-    // 只替换这次书架操作对应的输入/确认；真正的改名、删除和导入仍由宿主处理。
-    // 这样不会丢失宿主对全局启用、角色/人物设定关联及导入格式的处理。
-    async function withShelfDialogs({ input, confirm }, operation) {
-        const originalInput = Popup.show.input;
-        const originalConfirm = Popup.show.confirm;
-        const mountedRoot = root;
-        const routedInput = (header, text, value, options) => {
-            if (!input || header !== input.header) return originalInput(header, text, value, options);
-            if (root !== mountedRoot || !root) return null;
-            return input.open(value);
-        };
-        const routedConfirm = async (header, text, options) => {
-            const dialog = confirm?.(header, text);
-            if (!dialog) return await originalConfirm(header, text, options);
-            if (!root || root !== mountedRoot) return POPUP_RESULT.CANCELLED;
-            const answer = await confirmDialog(dialog);
-            dialog.onAnswer?.(answer);
-            return answer ? POPUP_RESULT.AFFIRMATIVE : POPUP_RESULT.NEGATIVE;
-        };
-        if (input) Popup.show.input = routedInput;
-        if (confirm) Popup.show.confirm = routedConfirm;
-        try {
-            return await operation();
-        } finally {
-            if (Popup.show.input === routedInput) Popup.show.input = originalInput;
-            if (Popup.show.confirm === routedConfirm) Popup.show.confirm = originalConfirm;
-        }
-    }
+#wbv-root .wbv-pager .wbv-sort-hover {
+    background: var(--wbv-a2);
+    border-color: var(--wbv-accent);
+    color: var(--wbv-ink);
+}
 
-    async function prepareWorldAction(name) {
-        const index = worldNames().indexOf(name);
-        const select = editorSelect();
-        if (index < 0 || !select || !globalThis.jQuery) throw new Error('找不到原版世界书操作');
-        select.value = String(index);
-        await worldInfo.showWorldEditor(name);
-    }
+#wbv-root .wbv-sort-source {
+    opacity: 0.4;
+}
 
-    function runWorldAction(id) {
-        return globalThis.jQuery(document.getElementById(id)).triggerHandler('click');
-    }
+#wbv-root .wbv-sort-before {
+    outline: 2px solid var(--wbv-accent);
+    box-shadow: -5px 0 var(--wbv-accent);
+}
+
+#wbv-root .wbv-sort-after {
+    outline: 2px solid var(--wbv-accent);
+    box-shadow: 5px 0 var(--wbv-accent);
+}
+
+#wbv-portal > .wbv-sort-ghost {
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    max-width: min(50vw, 240px);
+    padding: 6px 11px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    border: 1px solid var(--wbv-accent);
+    border-radius: 999px;
+    background: var(--wbv-tint);
+    color: var(--wbv-ink);
+    font-size: 12px;
+    pointer-events: none;
+}
+
+.wbv-modal [data-role="prompt-error"] {
+    color: var(--warning, #e67f7f);
+    margin: 5px 0 0;
+}
 
-    const adapter = {
-        async init() {
-            try {
-                await worldInfo.updateWorldInfoList();
-            } catch (error) {
-                console.warn('[WBV] 世界书列表初始化失败', error);
-            }
-            const top = document.getElementById('wiTopBlock');
-            top?.classList.add('wbv-original-hidden');
-        },
-
-        async getBooks() {
-            return worldNames().map((name) => ({ name }));
-        },
-
-        getBindings,
-
-        async setEnabled(name, enabled) {
-            const target = document.getElementById('world_info');
-            const names = worldNames();
-            const globals = globalNames();
-            if (!target || !Array.isArray(worldInfo.selected_world_info)) return globals.has(name);
-            const options = [...target.options].filter((item) => item.value !== '');
-            const nameOf = (option) => names[Number(option.value)] ?? option.textContent;
-            if (!options.some((option) => nameOf(option) === name)) return globals.has(name);
-            for (const option of options) {
-                const optionName = nameOf(option);
-                option.selected = optionName === name ? Boolean(enabled) : globals.has(optionName);
-            }
-            target.dispatchEvent(new Event('change', { bubbles: true }));
-            return globalNames().has(name);
-        },
-
-        async openBook(name) {
-            return await openBook(name);
-        },
-
-        async refreshBook(name) {
-            if (worldInfo.worldInfoCache?.has(name)) {
-                worldInfo.worldInfoCache.delete(name);
-            }
-            return await openBook(name);
-        },
-
-        async toggleEntry(name, uid) {
-            const row = document.querySelector(`#world_popup_entries_list .world_entry[uid="${uid}"]`);
-            const killSwitch = row?.querySelector('.killSwitch');
-            if (killSwitch) {
-                killSwitch.click();
-                await sleep(160);
-                return await worldInfo.loadWorldInfo(name);
-            }
-
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data?.entries?.[uid]) return data;
-            data.entries[uid].disable = !data.entries[uid].disable;
-            await worldInfo.saveWorldInfo(name, data, true);
-            try {
-                await worldInfo.showWorldEditor(name);
-            } catch (error) {
-                console.warn('[WBV] 条目列表刷新失败', error);
-            }
-            return await worldInfo.loadWorldInfo(name);
-        },
-
-        /** 把一张编辑卡片收集到的补丁写进条目并落盘，返回最新数据 */
-        async saveEntry(name, uid, patch) {
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data?.entries?.[uid]) return null;
-            Object.assign(data.entries[uid], patch);
-            await worldInfo.saveWorldInfo(name, data, true);
-            return await worldInfo.loadWorldInfo(name);
-        },
-
-        async deleteEntry(name, uid) {
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data?.entries?.[uid]) return null;
-            delete data.entries[uid];
-            await worldInfo.saveWorldInfo(name, data, true);
-            return await worldInfo.loadWorldInfo(name);
-        },
-
-        async createBook() {
-            const name = await promptDialog({
-                title: '创建世界书', text: '给新世界书起个名字。', confirm: '创建',
-                value: worldInfo.getFreeWorldName(), validate: (value) => availableName(value),
-            });
-            if (!name) return;
-            if (!await worldInfo.createNewWorldInfo(name)) throw new Error('创建世界书失败');
-            if (!worldNames().includes(name)) throw new Error('没有找到新建的世界书');
-            toast(`已创建「${name}」`);
-            return name;
-        },
-
-        async importBook(file) {
-            if (!/\.(json|png)$/.test(file.name.toLowerCase())) return toast('请选择 JSON 或 PNG 世界书文件');
-            if (/\.png$/i.test(file.name) && !file.name.endsWith('.png')) {
-                file = new File([file], file.name.replace(/\.png$/i, '.png'), { type: file.type });
-            }
-            await withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
-                title: '覆盖世界书', text: document.createRange().createContextualFragment(text).textContent,
-                confirm: '覆盖', danger: true,
-            } : null }, () => worldInfo.importWorldInfo(file));
-        },
-
-        async exportBook(name) {
-            await waitForEditor(name);
-            document.getElementById('world_popup_export')?.click();
-        },
-
-        async renameBook(name) {
-            await prepareWorldAction(name);
-            if (!root) return;
-            let renamed;
-            await withShelfDialogs({
-                input: {
-                    header: 'Rename World Info',
-                    open: async () => {
-                        renamed = await promptDialog({
-                            title: '重命名世界书', text: `为「${name}」输入新名称。`, value: name, confirm: '保存',
-                            validate: (value) => availableName(value, name),
-                        });
-                        if (renamed) state.pendingRename = { from: name, to: renamed };
-                        return renamed;
-                    },
-                },
-                confirm: (header, text) => header === translate('World/Lorebook renamed!') ? {
-                    title: '更新角色关联',
-                    text: document.createRange().createContextualFragment(text).textContent,
-                    confirm: '更新关联',
-                } : null,
-            }, () => runWorldAction('world_popup_name_button'));
-            if (!renamed) return;
-            const names = worldNames();
-            if (!names.includes(renamed) || names.includes(name)) throw new Error('世界书重命名未完成');
-            toast(`已重命名为「${renamed}」`);
-            return renamed;
-        },
-
-        async duplicateBook(name) {
-            const copy = await promptDialog({
-                title: '复制世界书', text: `为「${name}」的副本输入名称。`, confirm: '复制',
-                value: worldInfo.getFreeWorldName(name), validate: (value) => availableName(value),
-            });
-            if (!copy) return;
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data) throw new Error('无法读取原世界书');
-            await worldInfo.saveWorldInfo(copy, data, true);
-            await worldInfo.updateWorldInfoList();
-            if (!worldNames().includes(copy)) throw new Error('没有找到复制的世界书');
-            toast(`已复制为「${copy}」`);
-            return copy;
-        },
-
-        async deleteBook(name) {
-            await prepareWorldAction(name);
-            if (!root) return;
-            let accepted = false;
-            await withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
-                title: '删除世界书', text: `确定删除「${name}」吗？此操作不能撤销。`, confirm: '删除', danger: true,
-                onAnswer: (answer) => { accepted = answer; },
-            } : null }, () => runWorldAction('world_popup_delete'));
-            if (!accepted) return;
-            if (worldNames().includes(name)) throw new Error('世界书删除未完成');
-            toast(`已删除「${name}」`);
-        },
-
-        async newEntry(name) {
-            const current = await worldInfo.loadWorldInfo(name);
-            if (!current || (current.entries != null && (typeof current.entries !== 'object' || Array.isArray(current.entries)))) {
-                throw new Error('无法读取世界书条目');
-            }
-            // 使用原版 API 的默认字段和 UID 规则，不依赖隐藏的 DOM 按钮或延时。
-            const data = structuredClone(current);
-            data.entries ??= {};
-            const before = new Set(Object.keys(data.entries));
-            const entry = worldInfo.createWorldInfoEntry(name, data);
-            const uid = entry?.uid;
-            if (uid == null || before.has(String(uid)) || !Object.hasOwn(data.entries, uid)) {
-                throw new Error('原版未返回新的条目 UID');
-            }
-            let saved;
-            try {
-                await worldInfo.saveWorldInfo(name, data, true);
-                // saveWorldInfo 先更新缓存，不能把缓存命中当成后端保存成功。
-                worldInfo.worldInfoCache?.delete(name);
-                saved = await worldInfo.loadWorldInfo(name);
-                if (!saved?.entries?.[uid]) throw new Error('重新读取时未找到新条目');
-            } catch (error) {
-                worldInfo.worldInfoCache?.delete(name);
-                throw error;
-            }
-            if (editorSelect()?.value === String(worldNames().indexOf(name))) {
-                try {
-                    await worldInfo.showWorldEditor(name);
-                } catch (error) {
-                    console.warn('[WBV] 新条目已保存，原版目录刷新失败', error);
-                }
-            }
-            return { data: saved, uid: String(uid) };
-        },
-
-        onBooksChanged(callback) {
-            booksChangedCallback = callback;
-            const target = document.getElementById('world_info');
-            if (target && !observer) {
-                observer = new MutationObserver(debounce(() => booksChangedCallback?.(), 120));
-                observer.observe(target, { childList: true, subtree: true });
-            }
-        },
-
-        onBindingsChanged(callback) {
-            let timer;
-            const schedule = () => {
-                clearTimeout(timer);
-                // 等原版 change 处理器写完聊天元数据，再读取三个绑定来源。
-                timer = setTimeout(callback, 0);
-            };
-            const onChange = (event) => {
-                if (event.target?.matches?.('#world_info, .chat_world select, .chat_world_info_selector')) schedule();
-            };
-            const types = script.event_types ?? {};
-            const source = script.eventSource;
-            const events = [types.APP_READY, types.CHAT_CHANGED, types.CHAT_RENAMED, types.CHARACTER_EDITED,
-                types.CHARACTER_PAGE_LOADED, types.WORLDINFO_SETTINGS_UPDATED, types.SETTINGS_UPDATED].filter(Boolean);
-            for (const type of events) source?.on?.(type, schedule);
-            document.addEventListener('change', onChange, true);
-            // 原版也可以通过命令建立聊天书，只改变聊天书图标而不触发选择框。
-            const chatIcons = new MutationObserver(schedule);
-            for (const icon of document.querySelectorAll('.chat_lorebook_button')) {
-                chatIcons.observe(icon, { attributes: true, attributeFilter: ['class'] });
-            }
-            return () => {
-                clearTimeout(timer);
-                for (const type of events) source?.removeListener?.(type, schedule);
-                document.removeEventListener('change', onChange, true);
-                chatIcons.disconnect();
-            };
-        },
-
-        onBookUpdated(callback) {
-            bookUpdatedCallback = callback;
-            script.eventSource.on(script.event_types.WORLDINFO_UPDATED, (name, data) => {
-                bookUpdatedCallback?.(name, data);
-            });
-        },
-
-        onThemeChanged(callback) {
-            const types = script.event_types || {};
-            const source = script.eventSource;
-            if (!source || typeof source.on !== 'function') return;
-            if (types.THEME_CHANGED) {
-                source.on(types.THEME_CHANGED, debounce(() => callback?.(), 120));
-            }
-        },
-
-        onDrawerOpen(callback) {
-            drawerCallback = callback;
-            const drawer = document.getElementById('WorldInfo');
-            if (drawer && !drawerObserver) {
-                let wasOpen = drawer.classList.contains('openDrawer');
-                drawerObserver = new MutationObserver(() => {
-                    const open = drawer.classList.contains('openDrawer');
-                    if (open && !wasOpen && root) drawerCallback?.();
-                    wasOpen = open;
-                });
-                drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['class'] });
-            }
-        },
-    };
-
-    return adapter;
+/* 防误关由扩展接管；停用后恢复酒馆原有的固定按钮。 */
+#WorldInfo.wbv-keep-open #WI_panel_pin_div {
+    display: none;
 }
