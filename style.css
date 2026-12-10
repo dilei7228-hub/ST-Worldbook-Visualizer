@@ -1086,12 +1086,22 @@
         0 20px 40px -34px var(--wbv-sh2);
 }
 
-#wbv-root .wbv-toc-head {
+#wbv-root .wbv-toc-head,
+#wbv-root .wbv-toc-tools {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+#wbv-root .wbv-toc-head {
     justify-content: space-between;
-    gap: 8px;
     margin-bottom: 7px;
+}
+
+#wbv-root .wbv-toc-tools {
+    justify-content: flex-end;
+    margin-inline-start: auto;
 }
 
 #wbv-root .wbv-toc-title {
@@ -1111,6 +1121,12 @@
     color: var(--wbv-ink);
     font-size: 11px;
     white-space: nowrap;
+}
+
+#wbv-root .wbv-toc-tools .wbv-batch-toggle {
+    min-height: 26px;
+    padding: 2px 7px;
+    line-height: 1.2;
 }
 
 #wbv-root .wbv-batch-toggle[aria-expanded="true"],
@@ -1133,10 +1149,35 @@
     background: var(--wbv-s2);
 }
 
-#wbv-root .wbv-batch-tools[hidden] {
+#wbv-root .wbv-batch-tools[hidden],
+#wbv-root .wbv-batch-actions[hidden] {
     display: none;
 }
 
+#wbv-root .wbv-replace-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+#wbv-root .wbv-copy-tools:not([hidden]) {
+    display: grid;
+    gap: 6px;
+}
+
+#wbv-root .wbv-batch-options,
+#wbv-root .wbv-batch-result {
+    color: var(--wbv-ink-2);
+    font-size: 11px;
+}
+
+#wbv-root .wbv-batch-options {
+    flex-wrap: wrap;
+    margin: 6px 0;
+}
+
+#wbv-root .wbv-batch-options,
+#wbv-root .wbv-batch-options label,
 #wbv-root .wbv-batch-selection,
 #wbv-root .wbv-batch-selection label,
 #wbv-root .wbv-batch-actions,
@@ -1680,9 +1721,22 @@
     line-height: 1.32;
 }
 
-#wbv-root .wbv-ef-uid {
-    margin-inline-start: 4px;
+#wbv-root .wbv-ef-content-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+#wbv-root .wbv-ef-content-head small {
     color: var(--wbv-ink-3);
+    font-size: inherit;
+    font-variant-numeric: tabular-nums;
+}
+
+#wbv-root .wbv-ef-expand {
+    min-height: 26px;
+    margin-inline-start: auto;
 }
 
 #wbv-root .wbv-ef-more {
