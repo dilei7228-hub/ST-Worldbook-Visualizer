@@ -453,16 +453,23 @@
     font-size: 18px;
 }
 
-#wbv-root .wbv-page-go {
-    padding: 0 8px;
+#wbv-root .wbv-pager .wbv-page-go,
+#wbv-root .wbv-pager input {
+    height: 24px;
+    min-height: 24px;
+    border-radius: 6px;
+}
+
+#wbv-root .wbv-pager .wbv-page-go {
+    padding: 0 5px;
     font-size: 11px;
 }
 
 #wbv-root .wbv-pager input {
-    width: 3.75em;
-    padding: 0 3px;
+    width: 36px;
+    padding: 0 2px;
     text-align: center;
-    font-size: 14px;
+    font-size: 12px;
 }
 
 #wbv-root .wbv-page-count,
@@ -2601,14 +2608,9 @@
     justify-content: safe center;
 }
 
-#wbv-root.wbv-sorting .wbv-sort-source,
-#wbv-root.wbv-sorting .wbv-sort-target {
+#wbv-root.wbv-sorting .wbv-sort-source {
     outline: 2px solid var(--wbv-accent);
     outline-offset: -2px;
-}
-
-#wbv-root.wbv-sorting .wbv-sort-target {
-    outline-style: dashed;
 }
 
 .wbv-modal [data-role="prompt-error"] {
