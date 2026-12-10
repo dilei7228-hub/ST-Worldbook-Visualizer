@@ -1101,10 +1101,83 @@
     color: var(--wbv-ink);
 }
 
-#wbv-root .wbv-toc-count {
-    font-size: 10px;
-    letter-spacing: 0.04em;
-    color: var(--wbv-ink-3);
+#wbv-root .wbv-batch-toggle,
+#wbv-root .wbv-batch-actions button {
+    min-height: 28px;
+    padding: 3px 9px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 999px;
+    background: var(--wbv-s2);
+    color: var(--wbv-ink);
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+#wbv-root .wbv-batch-toggle[aria-expanded="true"],
+#wbv-root .wbv-batch-actions button:hover:not(:disabled) {
+    background: var(--wbv-a2);
+    border-color: var(--wbv-a3);
+}
+
+#wbv-root .wbv-batch-toggle:disabled,
+#wbv-root .wbv-batch-actions button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+#wbv-root .wbv-batch-tools {
+    margin-top: 8px;
+    padding: 7px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 10px;
+    background: var(--wbv-s2);
+}
+
+#wbv-root .wbv-batch-tools[hidden] {
+    display: none;
+}
+
+#wbv-root .wbv-batch-selection,
+#wbv-root .wbv-batch-selection label,
+#wbv-root .wbv-batch-actions,
+#wbv-root .wbv-toc-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#wbv-root .wbv-batch-selection {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    font-size: 11px;
+    margin-bottom: 6px;
+}
+
+#wbv-root .wbv-batch-actions {
+    flex-wrap: wrap;
+}
+
+#wbv-root .wbv-toc-check {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 27px;
+    cursor: pointer;
+}
+
+#wbv-root .wbv-batch-tools input[type="checkbox"],
+#wbv-root .wbv-toc-check input[type="checkbox"] {
+    flex: 0 0 auto;
+    margin: 0;
+}
+
+#wbv-root .wbv-toc-row.is-batch-selected {
+    background: var(--wbv-a1);
+    border-color: var(--wbv-a3);
+}
+
+#wbv-root .wbv-openbook.is-batch-mode .wbv-page-hint,
+#wbv-root .wbv-openbook.is-batch-mode .wbv-page-jump {
+    display: none;
 }
 
 #wbv-root .wbv-toc-search {
@@ -1269,24 +1342,20 @@
     text-overflow: ellipsis;
 }
 
-#wbv-root .wbv-toc-badge {
+#wbv-root .wbv-toc-light {
     flex: 0 0 auto;
-    height: 18px;
-    padding: 0 6px;
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
     border-radius: 999px;
-    display: inline-flex;
-    align-items: center;
-    font-size: 9px;
-    color: var(--wbv-ink-3);
-    background: var(--wbv-s3);
-    border: 1px solid var(--wbv-h2);
-    white-space: nowrap;
+    font-size: 14px;
+    line-height: 1;
 }
 
-#wbv-root .wbv-toc-badge.constant {
-    color: var(--wbv-ink);
+#wbv-root button.wbv-toc-light:hover:not(:disabled) {
     background: var(--wbv-a2);
-    border-color: var(--wbv-a3);
 }
 
 #wbv-root .wbv-toc-tag {
@@ -2391,10 +2460,6 @@
         height: 26px;
         padding: 0 8px;
         font-size: 11px;
-    }
-
-    #wbv-root .wbv-toc-badge {
-        display: none;
     }
 }
 
