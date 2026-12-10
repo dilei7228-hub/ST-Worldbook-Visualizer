@@ -333,7 +333,7 @@
     transition: background 0.16s ease, transform 0.16s ease, color 0.16s ease;
 }
 
-#wbv-root .wbv-chip:hover {
+#wbv-root .wbv-chip:not(:disabled):hover {
     background: var(--wbv-s4);
     color: var(--wbv-ink);
     transform: translateY(-1px);
@@ -347,6 +347,17 @@
     box-shadow:
         inset 0 1px 0 var(--wbv-h1),
         0 6px 16px -12px var(--wbv-a2);
+}
+
+#wbv-root .wbv-chat-filter {
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+#wbv-root .wbv-chat-filter:disabled {
+    color: var(--wbv-ink-4);
+    opacity: 0.65;
+    cursor: not-allowed;
 }
 
 /* ---------- 分组长条 ---------- */
@@ -810,6 +821,10 @@
     justify-items: center;
     gap: 4px;
     width: 100%;
+}
+
+#wbv-root .wbv-book-caption .wbv-status {
+    pointer-events: none;
 }
 
 #wbv-root .wbv-book-label {
