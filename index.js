@@ -263,7 +263,8 @@ const state = {
         query: '',
         group: null,
         loading: false,
-        batchMode: false,
+        batchMode: null,
+        session: 0,
         batchUids: new Set(),
         openUids: [],
         advancedUids: new Set(),
@@ -418,10 +419,11 @@ export async function init() {
     try {
         const script = await import('../../../../script.js');
         const worldInfo = await import('../../../../scripts/world-info.js');
+        const { getTokenCountAsync } = await import('../../../../scripts/tokenizers.js');
         const { Popup, POPUP_RESULT } = await import('../../../../scripts/popup.js');
         const { translate } = await import('../../../../scripts/i18n.js');
         const { getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename } = await import('../../../../scripts/utils.js');
-        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename });
+        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync });
 
         const host = document.getElementById('wi-holder');
         const worldInfoScope = document.getElementById('WorldInfo');
@@ -464,6 +466,7 @@ export function onDisable() {
         dismissPanelDialog?.();
         releaseDrawerLock?.();
         releaseDrawerLock = null;
+        state.reader.session++;
         root?.remove();
         scope?.classList.remove('wbv-reading');
         scope?.classList.remove('wbv-active');
@@ -688,7 +691,11 @@ function shellHtml() {
     <div class="wbv-openbook" data-role="openbook">
         <div class="wbv-toc-head">
             <span class="wbv-toc-title">目录</span>
-            <button class="wbv-batch-toggle" type="button" data-role="batch-toggle" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools" disabled>批量更改</button>
+            <div class="wbv-toc-tools" role="group" aria-label="目录工具">
+                <button class="wbv-batch-toggle" type="button" data-mode="select" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools" disabled>批量选择</button>
+                <button class="wbv-batch-toggle" type="button" data-mode="replace" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-replace-tools" disabled>批量替换</button>
+                <button class="wbv-batch-toggle" type="button" data-mode="copy" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools wbv-copy-tools" disabled>迁移条目</button>
+            </div>
         </div>
         <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
         <div class="wbv-toc-groups" data-role="toc-groups"></div>
@@ -697,11 +704,33 @@ function shellHtml() {
                 <label><input type="checkbox" data-role="batch-all"> 全选当前结果</label>
                 <span data-role="batch-count" aria-live="polite"></span>
             </div>
-            <div class="wbv-batch-actions" aria-label="批量操作" role="group">
+            <div class="wbv-batch-actions" data-role="batch-actions" aria-label="批量操作" role="group">
                 <button type="button" data-act="batch-apply" data-change="enable">启用</button>
                 <button type="button" data-act="batch-apply" data-change="disable">禁用</button>
                 <button type="button" data-act="batch-apply" data-change="blue">🔵 设为蓝灯</button>
                 <button type="button" data-act="batch-apply" data-change="green">🟢 设为绿灯</button>
+            </div>
+        </div>
+        <div id="wbv-replace-tools" class="wbv-batch-tools" data-role="replace-tools" hidden>
+            <div class="wbv-replace-fields">
+                <label class="wbv-ef"><span>查找正文</span><textarea data-role="replace-find" rows="2" placeholder="查找的文字"></textarea></label>
+                <label class="wbv-ef"><span>替换为</span><textarea data-role="replace-value" rows="2" placeholder="留空即删除"></textarea></label>
+            </div>
+            <div class="wbv-batch-options">
+                <label><input type="checkbox" data-role="replace-titles"> 包含条目名称</label>
+                <span>范围：整本书（含未开启的条目），区分大小写</span>
+            </div>
+            <div class="wbv-batch-actions">
+                <button type="button" data-role="replace-apply" data-act="replace-apply">全部替换</button>
+                <button type="button" data-role="replace-count" data-act="replace-count">统计命中率</button>
+                <span class="wbv-batch-result" data-role="replace-result" role="status"></span>
+            </div>
+        </div>
+        <div id="wbv-copy-tools" class="wbv-batch-tools wbv-copy-tools" data-role="copy-tools" hidden>
+            <label class="wbv-ef"><span>目标世界书</span><select data-role="copy-target"></select></label>
+            <div class="wbv-batch-actions">
+                <button type="button" data-role="copy-apply" data-act="copy-apply">复制到目标世界书</button>
+                <span class="wbv-batch-result" data-role="copy-hint">保留原条目和插入顺序</span>
             </div>
         </div>
         <div data-role="toc-list"></div>
@@ -739,11 +768,16 @@ function cacheRefs() {
     refs.readerTitle = get('reader-title');
     refs.readerMeta = get('reader-meta');
     refs.openbook = get('openbook');
-    refs.batchToggle = get('batch-toggle');
+    refs.batchToggles = root.querySelectorAll('[data-act="batch-toggle"]');
     refs.batchTools = get('batch-tools');
     refs.batchAll = get('batch-all');
     refs.batchCount = get('batch-count');
-    refs.batchActions = refs.batchTools.querySelectorAll('[data-act="batch-apply"]');
+    refs.batchActions = get('batch-actions');
+    refs.batchButtons = refs.batchActions.querySelectorAll('button');
+    for (const role of ['replace-tools', 'replace-find', 'replace-value', 'replace-titles', 'replace-apply', 'replace-count', 'replace-result', 'copy-tools', 'copy-target', 'copy-apply', 'copy-hint']) {
+        const key = role.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+        refs[key] = get(role);
+    }
     refs.tocSearch = get('toc-search');
     refs.tocGroups = get('toc-groups');
     refs.tocList = get('toc-list');
@@ -1170,6 +1204,7 @@ async function selectBook(name, { keepReader = false } = {}) {
     state.page = pageOfBook(name);
     if (state.reader.open && !keepReader) {
         state.reader.open = false;
+        state.reader.session++;
         resetBatchMode();
         scope?.classList.remove('wbv-reading');
     }
@@ -1677,7 +1712,7 @@ function renderTocList() {
     const enabled = entries.filter((entry) => !entry.disable);
     const disabled = entries.filter((entry) => entry.disable);
 
-    if (state.reader.batchMode) {
+    if (isSelectingEntries()) {
         // 搜索或分组变化后，不再对筛选结果之外的条目执行批量操作。
         const visibleUids = new Set(entries.map((entry) => String(entry.uid)));
         for (const uid of state.reader.batchUids) {
@@ -1707,26 +1742,62 @@ function renderTocList() {
     ].join('');
 
     restoreDirtyEditors();
+    for (const textarea of refs.tocList.querySelectorAll('textarea[data-field="content"]')) {
+        bindContentEditor(textarea);
+    }
+}
+
+function isSelectingEntries() {
+    return ['select', 'copy'].includes(state.reader.batchMode);
 }
 
 function resetBatchMode() {
-    state.reader.batchMode = false;
+    state.reader.batchMode = null;
     state.reader.batchUids.clear();
+    refs.replaceFind.value = '';
+    refs.replaceValue.value = '';
+    refs.replaceTitles.checked = false;
+    refs.replaceResult.textContent = '';
+    refs.copyTarget.value = '';
 }
 
-function updateBatchControls(total) {
+function updateCopyTargets() {
+    const names = state.books.map((book) => book.name).filter((name) => name !== state.reader.name);
+    const select = refs.copyTarget;
+    if (names.length !== select.options.length - 1 || names.some((name, index) => name !== select.options[index + 1].value)) {
+        const previous = select.value;
+        select.replaceChildren(new Option(names.length ? '请选择世界书' : '没有其他世界书', ''), ...names.map((name) => new Option(name, name)));
+        select.options[0].disabled = true;
+        select.value = names.includes(previous) ? previous : '';
+    }
+    return names.length > 0;
+}
+
+function updateBatchControls(total = refs.tocList.querySelectorAll('.wbv-toc-row').length) {
     const { batchMode, batchUids, loading, name } = state.reader;
     const busy = readerChanges.has(name) || otherReaderWrites.has(name);
-    refs.openbook.classList.toggle('is-batch-mode', batchMode);
-    refs.batchToggle.disabled = loading || busy || (!batchMode && total === 0);
-    refs.batchToggle.textContent = batchMode ? '退出批量模式' : '批量更改';
-    refs.batchToggle.setAttribute('aria-expanded', String(batchMode));
-    refs.batchTools.hidden = !batchMode;
-    refs.batchCount.textContent = busy && batchMode ? '正在保存…' : `已选 ${batchUids.size} 项`;
+    refs.openbook.classList.toggle('is-batch-mode', Boolean(batchMode));
+    const hasEntries = countEntries(state.reader.data) > 0;
+    for (const button of refs.batchToggles) {
+        const mode = button.dataset.mode;
+        button.disabled = loading || busy || (mode !== batchMode && !hasEntries);
+        button.setAttribute('aria-expanded', String(mode === batchMode));
+    }
+    refs.batchTools.hidden = !isSelectingEntries();
+    refs.batchActions.hidden = batchMode !== 'select';
+    refs.batchCount.textContent = busy && isSelectingEntries() ? '正在保存…' : `已选 ${batchUids.size} 项`;
     refs.batchAll.checked = total > 0 && batchUids.size === total;
     refs.batchAll.indeterminate = batchUids.size > 0 && batchUids.size < total;
     refs.batchAll.disabled = loading || busy || total === 0;
-    for (const button of refs.batchActions) button.disabled = loading || busy || !batchUids.size;
+    for (const button of refs.batchButtons) button.disabled = loading || busy || !batchUids.size;
+    refs.replaceTools.hidden = batchMode !== 'replace';
+    refs.replaceFind.disabled = refs.replaceValue.disabled = refs.replaceTitles.disabled = loading || busy;
+    refs.replaceApply.disabled = refs.replaceCount.disabled = loading || busy || !refs.replaceFind.value;
+    refs.copyTools.hidden = batchMode !== 'copy';
+    const hasTarget = batchMode === 'copy' && updateCopyTargets();
+    refs.copyTarget.disabled = loading || busy || !hasTarget;
+    refs.copyApply.disabled = refs.copyTarget.disabled || !refs.copyTarget.value || !batchUids.size;
+    refs.copyHint.textContent = hasTarget ? '保留原条目和插入顺序' : '请先创建或导入另一本世界书';
 }
 
 function syncBatchChecks() {
@@ -1798,7 +1869,7 @@ function tocRowHtml(entry, groupMap) {
             <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
         </span>
     </span>`;
-    if (state.reader.batchMode) {
+    if (isSelectingEntries()) {
         const selected = state.reader.batchUids.has(String(entry.uid));
         const busy = readerChanges.has(state.reader.name);
         return `<div class="wbv-toc-row ${off} ${selected ? 'is-batch-selected' : ''}">
@@ -1878,6 +1949,8 @@ function entryEditorHtml(entry) {
     const uid = entry.uid;
     const num = (value, fallback = '') => (value === undefined || value === null ? fallback : value);
     const atDepth = Number(entry.position) === 4;
+    // 原版展开编辑器会把 data-for 拼进 jQuery 的 ID 选择器。
+    const contentId = `wbv-content-${Array.from(String(uid), (char) => char.codePointAt(0).toString(16)).join('-')}`;
 
     return `<div class="wbv-entry-editor" data-uid="${esc(uid)}">
         <div class="wbv-ef-heading">
@@ -1903,10 +1976,16 @@ function entryEditorHtml(entry) {
             ${fieldCell('触发概率 %', 'probability', num(entry.probability, 100), { type: 'number', min: 0, max: 100 })}
         </div>
         ${fieldCell('主关键词', 'key', keysText(entry.key), { placeholder: '逗号分隔列表' })}
-        <label class="wbv-ef">
-            <span>内容 <small class="wbv-ef-uid">UID: ${esc(uid)}</small></span>
-            <textarea data-field="content" rows="7" placeholder="这条设定的正文">${esc(entry.content || '')}</textarea>
-        </label>
+        <div class="wbv-ef">
+            <div class="wbv-ef-content-head">
+                <label for="${contentId}">内容</label>
+                <small>UID: ${esc(uid)}</small>
+                <small>Tokens: <span data-role="content-tokens">…</span></small>
+                <button class="wbv-batch-toggle wbv-ef-expand editor_maximize" type="button" data-for="${contentId}" title="展开编辑正文" aria-label="展开编辑正文" ${ui.preview ? 'disabled' : ''}><i class="fa-solid fa-maximize" aria-hidden="true"></i> 展开</button>
+            </div>
+            <textarea id="${contentId}" data-field="content" data-macros rows="7" placeholder="这条设定的正文">
+${esc(entry.content || '')}</textarea>
+        </div>
         <details class="wbv-ef-more" ${state.reader.advancedUids.has(String(uid)) ? 'open' : ''}>
             <summary>更多设置</summary>
             <div class="wbv-ef-more-body">
@@ -2021,6 +2100,53 @@ async function onRootClick(event) {
     }
 }
 
+const tokenCounts = new WeakMap();
+
+function updateContentTokens(textarea) {
+    const counter = textarea.closest('.wbv-entry-editor')?.querySelector('[data-role="content-tokens"]');
+    if (!counter) return;
+    clearTimeout(tokenCounts.get(textarea));
+    tokenCounts.delete(textarea);
+    const value = textarea.value;
+    counter.textContent = value ? '…' : '0';
+    if (!value) return;
+    if (!adapter.countTokens) {
+        counter.textContent = '—';
+        return;
+    }
+    const timer = setTimeout(async () => {
+        if (!counter.isConnected) return;
+        let result;
+        try {
+            result = await adapter.countTokens(value);
+        } catch (error) {
+            console.warn('[WBV] 计算条目 Token 失败', error);
+        }
+        if (counter.isConnected && tokenCounts.get(textarea) === timer) {
+            counter.textContent = Number.isFinite(result) ? String(result) : '—';
+        }
+    }, 300);
+    tokenCounts.set(textarea, timer);
+}
+
+function bindContentEditor(textarea) {
+    updateContentTokens(textarea);
+    if (ui.preview) return;
+    const session = state.reader.session;
+    const uid = textarea.closest('.wbv-entry-editor').dataset.uid;
+    // 原版弹窗用 jQuery.trigger('input') 回填，不会触发 addEventListener。
+    globalThis.jQuery?.(textarea).on('input.wbv', (event) => {
+        if (event.originalEvent || !state.reader.open || state.reader.session !== session) return;
+        const current = document.getElementById(textarea.id);
+        if (current) {
+            current.value = textarea.value;
+            current.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (state.reader.data?.entries?.[uid]) {
+            state.reader.drafts.set(uid, { ...state.reader.drafts.get(uid), content: textarea.value });
+        }
+    });
+}
+
 /** 编辑卡片里的输入有改动：标脏 + 同步开关胶囊的点亮态 */
 function markEditorDirty(target) {
     const card = target.closest?.('.wbv-entry-editor');
@@ -2039,7 +2165,11 @@ function markEditorDirty(target) {
 function onRootInput(event) {
     markEditorDirty(event.target);
     const role = event.target.dataset.role;
-    if (role === 'shelf-search') {
+    if (event.target.dataset.field === 'content') updateContentTokens(event.target);
+    if (['replace-find', 'replace-value', 'replace-titles'].includes(role)) {
+        refs.replaceResult.textContent = '';
+        updateBatchControls();
+    } else if (role === 'shelf-search') {
         stopSortDrag();
         state.query = event.target.value;
         state.page = 0;
@@ -2055,7 +2185,7 @@ function onRootChange(event) {
     markEditorDirty(event.target);
     const role = event.target.dataset.role;
     if (role === 'batch-entry' || role === 'batch-all') {
-        if (!state.reader.batchMode || state.reader.loading || readerChanges.has(state.reader.name)) return;
+        if (!isSelectingEntries() || state.reader.loading || readerChanges.has(state.reader.name)) return;
         const { batchUids } = state.reader;
         if (role === 'batch-all') {
             batchUids.clear();
@@ -2068,6 +2198,8 @@ function onRootChange(event) {
             batchUids.delete(event.target.dataset.uid);
         }
         syncBatchChecks();
+    } else if (role === 'copy-target') {
+        updateBatchControls();
     } else if (role === 'cover-file') {
         const file = event.target.files?.[0];
         event.target.value = '';
@@ -2205,19 +2337,30 @@ async function handleAction(action, el) {
             await enterReader(state.selected);
             return;
         case 'back':
-            exitReader();
+            if (!readerChanges.has(state.reader.name)) exitReader();
             return;
         case 'reader-refresh':
-            if (!readerChanges.has(state.reader.name)) await refreshReader();
+            if (!readerChanges.has(state.reader.name) && !otherReaderWrites.has(state.reader.name) && !state.reader.loading) await refreshReader();
             return;
-        case 'batch-toggle':
-            if (otherReaderWrites.has(state.reader.name) || readerChanges.has(state.reader.name)) return;
-            if (state.reader.batchMode) resetBatchMode();
-            else state.reader.batchMode = true;
+        case 'batch-toggle': {
+            if (el.disabled) return;
+            const mode = el.dataset.mode;
+            const next = state.reader.batchMode === mode ? null : mode;
+            resetBatchMode();
+            state.reader.batchMode = next;
             renderTocList();
+            if (next === 'replace') refs.replaceFind.focus({ preventScroll: true });
             return;
+        }
         case 'batch-apply':
-            if (state.reader.batchMode) await applyReaderChange([...state.reader.batchUids], el.dataset.change, { batch: true });
+            if (state.reader.batchMode === 'select') await applyReaderChange([...state.reader.batchUids], el.dataset.change, { batch: true });
+            return;
+        case 'replace-count':
+        case 'replace-apply':
+            if (!el.disabled && state.reader.batchMode === 'replace') await replaceReaderText(action === 'replace-count');
+            return;
+        case 'copy-apply':
+            if (!el.disabled && state.reader.batchMode === 'copy') await copyReaderEntries();
             return;
         case 'toggle-light': {
             const entry = state.reader.data?.entries?.[uid];
@@ -2341,7 +2484,7 @@ async function runOtherReaderWrite(operation) {
     const name = state.reader.name;
     if (!name || state.reader.batchMode || readerChanges.has(name) || otherReaderWrites.has(name)) return;
     otherReaderWrites.add(name);
-    refs.batchToggle.disabled = true;
+    updateBatchControls();
     try {
         await operation();
     } finally {
@@ -2350,6 +2493,136 @@ async function runOtherReaderWrite(operation) {
             updateBatchControls(refs.tocList.querySelectorAll('.wbv-toc-row').length);
         }
     }
+}
+
+function planTextReplacement(data, find, value, includeTitles) {
+    const entries = Object.entries(data.entries).filter(([, entry]) => entry && typeof entry === 'object');
+    const fields = includeTitles ? ['content', 'comment'] : ['content'];
+    const changes = [];
+    let hits = 0;
+    let matched = 0;
+    for (const [uid, entry] of entries) {
+        const before = {};
+        const after = {};
+        let entryHits = 0;
+        for (const field of fields) {
+            if (!find || typeof entry[field] !== 'string' || !entry[field].includes(find)) continue;
+            const parts = entry[field].split(find);
+            entryHits += parts.length - 1;
+            if (find !== value) {
+                before[field] = entry[field];
+                after[field] = parts.join(value);
+            }
+        }
+        if (entryHits) matched++;
+        hits += entryHits;
+        if (Object.keys(after).length) changes.push({ uid, before, after });
+    }
+    return { total: entries.length, matched, hits, changes };
+}
+
+function replacementSummary({ total, matched, hits }) {
+    const rate = total ? Math.round(1000 * matched / total) / 10 : 0;
+    return `命中 ${hits} 处 · ${matched}/${total} 个条目（${rate}%）`;
+}
+
+async function runBulkReaderTask(operation, errorMessage) {
+    const { name, session, loading } = state.reader;
+    if (!name || loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+    const mountedRoot = root;
+    const isCurrent = () => root === mountedRoot && state.reader.open && state.reader.session === session;
+    readerChanges.add(name);
+    if (isSelectingEntries()) syncBatchChecks();
+    else updateBatchControls();
+    try {
+        await operation({ name, isCurrent, currentAdapter: adapter });
+    } catch (error) {
+        console.error('[WBV] 目录批量操作失败', error);
+        if (isCurrent()) toast(errorMessage);
+    } finally {
+        readerChanges.delete(name);
+        if (isCurrent()) {
+            if (isSelectingEntries()) syncBatchChecks();
+            else updateBatchControls();
+        }
+    }
+}
+
+async function replaceReaderText(countOnly) {
+    if (!adapter.readBook || !adapter.replaceText) return toast('当前环境不支持批量替换');
+    const find = refs.replaceFind.value;
+    const value = refs.replaceValue.value;
+    const includeTitles = refs.replaceTitles.checked;
+    const session = state.reader.session;
+    const status = refs.replaceResult;
+    if (!find) return;
+    await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
+        refs.replaceResult.textContent = '正在统计…';
+        const data = await currentAdapter.readBook(name);
+        if (!isCurrent()) return;
+        const plan = planTextReplacement(data, find, value, includeTitles);
+        const summary = replacementSummary(plan);
+        refs.replaceResult.textContent = summary;
+        if (countOnly || !plan.hits) return;
+        if (!plan.changes.length) return toast('查找文字和替换文字相同，无需替换');
+        const hasDraftConflict = () => {
+            snapshotDirtyEditors();
+            return plan.changes.some(({ uid, after }) => {
+                const draft = state.reader.drafts.get(uid);
+                return draft && Object.keys(after).some((field) => Object.hasOwn(draft, field));
+            });
+        };
+        if (hasDraftConflict()) return toast('有命中字段尚未保存，请先保存条目再替换');
+        const ok = await confirmDialog({
+            title: '全部替换',
+            text: `将在「${name}」的整本书内执行替换。${summary}${value ? '。' : '；替换为空将删除命中的文字。'}`,
+            confirm: '全部替换',
+        });
+        if (!ok || !isCurrent()) return;
+        if (hasDraftConflict()) return toast('有命中字段尚未保存，请先保存条目再替换');
+        refs.replaceResult.textContent = '正在保存…';
+        const saved = await currentAdapter.replaceText(name, { find, value, includeTitles, plan });
+        if (!isCurrent()) return;
+        if (!saved) {
+            refs.replaceResult.textContent = '世界书在确认前发生了变化，请重新统计。';
+            return;
+        }
+        state.reader.data = saved;
+        if (state.selected === name) state.selectedData = saved;
+        renderReader();
+        renderShelf();
+        refs.replaceResult.textContent = `已替换 ${plan.hits} 处 · ${plan.changes.length} 个条目`;
+    }, '操作未完成，请刷新目录后重试');
+    if (state.reader.session === session && status.isConnected && ['正在统计…', '正在保存…'].includes(status.textContent)) {
+        status.textContent = '操作未完成，请刷新目录后重试。';
+    }
+}
+
+async function copyReaderEntries() {
+    if (!adapter.copyEntries) return toast('当前环境不支持迁移条目');
+    const target = refs.copyTarget.value;
+    const uids = [...state.reader.batchUids];
+    if (!target || !uids.length) return;
+    await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
+        snapshotDirtyEditors();
+        if (uids.some((uid) => state.reader.drafts.has(uid))) return toast('所选条目有未保存的修改，请先保存再复制');
+        const copied = await currentAdapter.copyEntries(name, target, uids);
+        if (!isCurrent()) return;
+        const source = entryGroupsOf(name);
+        const destination = entryGroupsOf(target);
+        const members = { __proto__: null, ...destination.members };
+        const groups = new Set(destination.groups);
+        let changed = false;
+        for (const { sourceUid, uid } of copied) {
+            if (!source.members[sourceUid]?.length) continue;
+            members[uid] = [...source.members[sourceUid]];
+            for (const group of members[uid]) groups.add(group);
+            changed = true;
+        }
+        const groupsSaved = !changed || saveEntryGroups(target, [...groups], members);
+        state.reader.batchUids.clear();
+        toast(`已复制 ${copied.length} 个条目到「${target}」，原条目保留${groupsSaved ? '' : '（书架分组未能复制）'}`);
+    }, '未能确认复制成功，请先检查目标世界书');
 }
 
 const ENTRY_CHANGES = new Map([
@@ -2369,7 +2642,7 @@ async function applyReaderChange(uids, change, { batch = false } = {}) {
     const sameReader = () => root === mountedRoot && state.reader.open && state.reader.name === name;
     readerChanges.add(name);
     if (batch) syncBatchChecks();
-    else refs.batchToggle.disabled = true;
+    else updateBatchControls();
     try {
         const { data, updatedUids } = await currentAdapter.updateEntries(name, uids, patch);
         if (root !== mountedRoot) return;
@@ -2461,6 +2734,7 @@ async function enterReader(name) {
     if (!name) return;
     state.selected = name;
     resetBatchMode();
+    state.reader.session++;
     state.reader.open = true;
     state.reader.name = name;
     state.reader.query = '';
@@ -2489,6 +2763,7 @@ async function enterReader(name) {
 }
 
 function exitReader() {
+    state.reader.session++;
     resetBatchMode();
     state.reader.open = false;
     state.reader.name = null;
@@ -3555,7 +3830,7 @@ function toast(message) {
 /* SillyTavern 适配器                                                  */
 /* ------------------------------------------------------------------ */
 
-function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename }) {
+function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync }) {
     let booksChangedCallback = null;
     let bookUpdatedCallback = null;
     let drawerCallback = null;
@@ -3691,7 +3966,87 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         return globalThis.jQuery(document.getElementById(id)).triggerHandler('click');
     }
 
+    async function readBook(name) {
+        if (!worldNames().includes(name)) throw new Error('世界书已不存在');
+        worldInfo.worldInfoCache?.delete(name);
+        const data = await worldInfo.loadWorldInfo(name);
+        if (!data?.entries || typeof data.entries !== 'object') throw new Error('无法读取世界书条目');
+        return data;
+    }
+
+    async function saveAndVerifyBook(name, data, verify) {
+        let saved;
+        try {
+            await worldInfo.saveWorldInfo(name, data, true);
+            // 原版先写缓存；必须绕开缓存重新读取，不能把缓存命中当作保存成功。
+            saved = await readBook(name);
+            if (!verify(saved)) throw new Error('重新读取时未找到已保存的更改');
+        } catch (error) {
+            worldInfo.worldInfoCache?.delete(name);
+            throw error;
+        }
+        if (editorSelect()?.value === String(worldNames().indexOf(name))) {
+            try {
+                await worldInfo.showWorldEditor(name);
+            } catch (error) {
+                console.warn('[WBV] 世界书已保存，原版目录刷新失败', error);
+            }
+        }
+        return saved;
+    }
+
     const adapter = {
+        countTokens: getTokenCountAsync,
+        readBook,
+
+        async replaceText(name, { find, value, includeTitles, plan }) {
+            const current = await readBook(name);
+            const latest = planTextReplacement(current, find, value, includeTitles);
+            if (JSON.stringify(latest) !== JSON.stringify(plan) || !latest.changes.length) return null;
+            const data = structuredClone(current);
+            for (const { uid, after } of latest.changes) {
+                const entry = data.entries[uid];
+                Object.assign(entry, after);
+                const original = Array.isArray(data.originalData?.entries)
+                    ? data.originalData.entries.find((item) => item && String(item.uid ?? item.id) === uid)
+                    : null;
+                if (original) Object.assign(original, after);
+            }
+            return await saveAndVerifyBook(name, data, (saved) => latest.changes.every(({ uid, after }) =>
+                Object.entries(after).every(([field, value]) => saved.entries[uid]?.[field] === value)));
+        },
+
+        async copyEntries(name, target, uids) {
+            if (name === target) throw new Error('目标不能是当前世界书');
+            const [source, destination] = await Promise.all([readBook(name), readBook(target)]);
+            const data = structuredClone(destination);
+            const used = new Set(Object.keys(data.entries));
+            const copied = [];
+            for (const sourceUid of new Set(uids)) {
+                const entry = Object.hasOwn(source.entries, sourceUid) && source.entries[sourceUid];
+                if (!entry) throw new Error('所选条目已不存在');
+                const newUid = worldInfo.createWorldInfoEntry(target, data)?.uid;
+                if (newUid == null || used.has(String(newUid)) || !Object.hasOwn(data.entries, newUid)) {
+                    throw new Error('无法分配目标条目 UID');
+                }
+                used.add(String(newUid));
+                // 保留所有原版字段及扩展字段（包括 order），只更换目标书内的 UID。
+                data.entries[newUid] = { ...structuredClone(entry), uid: newUid };
+                if (Array.isArray(source.originalData?.entries) && Array.isArray(data.originalData?.entries)) {
+                    const original = source.originalData.entries.find((item) => item && String(item.uid ?? item.id) === sourceUid);
+                    if (original) {
+                        const savedOriginal = structuredClone(original);
+                        if (Object.hasOwn(savedOriginal, 'uid')) savedOriginal.uid = newUid;
+                        if (Object.hasOwn(savedOriginal, 'id')) savedOriginal.id = newUid;
+                        data.originalData.entries.push(savedOriginal);
+                    }
+                }
+                copied.push({ sourceUid, uid: String(newUid) });
+            }
+            if (copied.length) await saveAndVerifyBook(target, data, (saved) => copied.every(({ uid }) =>
+                JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
+            return copied;
+        },
         async init() {
             try {
                 await worldInfo.updateWorldInfoList();
