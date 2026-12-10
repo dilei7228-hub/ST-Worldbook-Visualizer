@@ -242,6 +242,9 @@ const state = {
     bookModelOverrides: Object.create(null),
     bookOrder: [],
     sorting: false,
+    sortMode: null,
+    sortSource: null,
+    sortTarget: null,
     orderDirty: false,
     page: 0,
     lastSlice: null,
@@ -462,7 +465,6 @@ export function onDisable() {
     try {
         stopBindingWatch?.();
         stopBindingWatch = null;
-        stopSortDrag();
         dismissPanelDialog?.();
         releaseDrawerLock?.();
         releaseDrawerLock = null;
@@ -500,6 +502,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
     state.pendingRename = null;
     state.sorting = false;
+    state.sortMode = null;
+    clearSortSelection();
     state.orderDirty = false;
     state.gridOpenedBook = null;
     state.colors = readJson(KEYS.colors, {});
@@ -602,7 +606,6 @@ function lockWorldDrawer(drawer) {
         } else {
             open = nextOpen;
             if (!open) {
-                stopSortDrag();
                 manualClose = false;
             }
         }
@@ -664,16 +667,31 @@ function shellHtml() {
         <button class="wbv-chip wbv-chat-filter" type="button" data-act="chat-books" data-role="chat-filter" aria-pressed="false" title="请先打开一个聊天" disabled>本窗口世界书</button>
         <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
     </div>
-    <div id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</div>
+    <div class="wbv-sort-tools" data-role="sort-tools" hidden>
+        <div class="wbv-sort-actions" role="group" aria-label="排序方式">
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="swap" aria-pressed="false">书籍对换</button>
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="insert" aria-pressed="false">插入书籍</button>
+        </div>
+        <div id="wbv-sort-hint" role="status" aria-live="polite"></div>
+        <div class="wbv-sort-actions" data-role="sort-selection" hidden>
+            <button class="wbv-chip" type="button" data-act="sort-insert" data-position="before" hidden>插到前面</button>
+            <button class="wbv-chip" type="button" data-act="sort-insert" data-position="after" hidden>插到后面</button>
+            <button class="wbv-chip" type="button" data-act="sort-clear">取消选择</button>
+        </div>
+    </div>
 
     <div class="wbv-group-strip" data-role="group-strip"></div>
 
     <div class="wbv-shelf-head">
         <span class="wbv-shelf-label" data-role="shelf-label">书架</span>
-        <span class="wbv-pager">
-            <button type="button" data-act="page-prev" aria-label="上一页">‹</button>
-            <button type="button" data-act="page-next" aria-label="下一页">›</button>
-        </span>
+        <div class="wbv-pager" role="group" aria-label="书架翻层">
+            <button class="wbv-page-arrow" type="button" data-act="page-prev" aria-label="上一层" disabled>‹</button>
+            <input type="text" inputmode="numeric" enterkeyhint="go" autocomplete="off" data-role="page-number" value="1" aria-label="层码" aria-describedby="wbv-page-hint" maxlength="12">
+            <span class="wbv-page-count" data-role="page-count" aria-label="共 1 层">/ 1</span>
+            <button class="wbv-page-go" type="button" data-act="page-jump">跳转</button>
+            <button class="wbv-page-arrow" type="button" data-act="page-next" aria-label="下一层" disabled>›</button>
+            <small id="wbv-page-hint">可以输入层码跳转</small>
+        </div>
     </div>
 
     <div data-role="shelf-zone"></div>
@@ -757,7 +775,15 @@ function cacheRefs() {
     refs.shelfLabel = get('shelf-label');
     refs.shelfZone = get('shelf-zone');
     refs.sortButton = root.querySelector('[data-act="sort"]');
+    refs.sortTools = get('sort-tools');
     refs.sortHint = root.querySelector('#wbv-sort-hint');
+    refs.sortModeButtons = refs.sortTools.querySelectorAll('[data-act="sort-mode"]');
+    refs.sortSelection = get('sort-selection');
+    refs.sortInsertButtons = refs.sortSelection.querySelectorAll('[data-act="sort-insert"]');
+    refs.pageNumber = get('page-number');
+    refs.pageCount = get('page-count');
+    refs.pagePrev = root.querySelector('[data-act="page-prev"]');
+    refs.pageNext = root.querySelector('[data-act="page-next"]');
     refs.importFile = get('import-file');
     refs.groupStrip = get('group-strip');
     refs.modeBtn = get('mode-btn');
@@ -788,21 +814,12 @@ function wireEvents() {
     root.addEventListener('click', onRootClick);
     root.addEventListener('input', onRootInput);
     root.addEventListener('change', onRootChange);
-    root.addEventListener('pointerdown', startSortPress);
-    root.addEventListener('contextmenu', (event) => {
-        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
-    });
-    root.addEventListener('dragstart', (event) => {
-        if (state.sorting && event.target.closest('[data-book]')) event.preventDefault();
-    });
     root.addEventListener('keydown', (event) => {
-        if (state.sorting && event.altKey && event.target.matches('[data-book]') && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        if (event.key === 'Enter' && event.target === refs.pageNumber && !event.isComposing) {
             event.preventDefault();
-            const name = event.target.dataset.book;
-            const index = currentList().findIndex((book) => book.name === name);
-            if (moveVisibleBook(name, index + (event.key === 'ArrowLeft' ? -1 : 1))) {
-                findSortBook(name)?.focus();
-            }
+            event.stopPropagation();
+            if (!dismissPanelDialog) jumpToShelfPage();
+            return;
         }
         if (event.key === 'Enter' && event.target === refs.shelfSearch && !state.sorting) {
             event.preventDefault();
@@ -1044,7 +1061,7 @@ function refreshBindingStatus({ toggleChatFilter = false } = {}) {
         state.chatOnly = !state.chatOnly;
         state.page = 0;
     }
-    if (wasChatOnly || state.chatOnly) stopSortDrag();
+    if (wasChatOnly !== state.chatOnly) clearSortSelection();
     const selectionChanged = (wasChatOnly || state.chatOnly) && reconcileChatSelection();
     renderToolbar();
     renderTop();
@@ -1091,6 +1108,30 @@ function reconcileChatSelection() {
 
 function pageSize() {
     return state.mode === 'grid' ? 6 : 8;
+}
+
+function shelfPageCount(list = currentList()) {
+    return Math.max(1, Math.ceil(list.length / pageSize()));
+}
+
+function setShelfPage(page) {
+    state.page = clamp(page, 0, shelfPageCount() - 1);
+    refs.pageNumber.value = String(state.page + 1);
+    renderShelf();
+}
+
+function jumpToShelfPage() {
+    const input = refs.pageNumber;
+    const text = input.value.trim().replace(/[０-９]/g, (digit) => String('０１２３４５６７８９'.indexOf(digit)));
+    const page = /^[0-9]+$/.test(text) ? Number(text) : 0;
+    const pages = shelfPageCount();
+    if (page < 1 || page > pages) {
+        toast(`请输入 1 到 ${pages} 之间的整数层码`);
+        input.focus();
+        input.select();
+        return;
+    }
+    setShelfPage(page - 1);
 }
 
 function pageOfBook(name) {
@@ -1162,7 +1203,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
         if (root !== mountedRoot) return;
     }
 
-    state.page = clamp(state.page, 0, Math.max(0, Math.ceil(currentList().length / pageSize()) - 1));
+    state.page = clamp(state.page, 0, shelfPageCount() - 1);
     renderTop();
     renderShelf();
     renderGroups();
@@ -1287,8 +1328,15 @@ function renderShelf() {
     if (!root || !refs.shelfZone) return;
     const list = currentList();
     const per = pageSize();
-    const pages = Math.max(1, Math.ceil(list.length / per));
+    const pages = shelfPageCount(list);
     state.page = clamp(state.page, 0, pages - 1);
+    const page = String(state.page + 1);
+    if (refs.pageNumber.defaultValue !== page || document.activeElement !== refs.pageNumber) {
+        refs.pageNumber.value = page;
+    }
+    refs.pageNumber.defaultValue = page;
+    refs.pageCount.textContent = `/ ${pages}`;
+    refs.pageCount.setAttribute('aria-label', `共 ${pages} 层`);
     const slice = list.slice(state.page * per, state.page * per + per);
     state.lastSlice = slice;
 
@@ -1306,10 +1354,8 @@ function renderShelf() {
         }
     }
 
-    const prev = root.querySelector('[data-act="page-prev"]');
-    const next = root.querySelector('[data-act="page-next"]');
-    if (prev) prev.disabled = state.page <= 0;
-    if (next) next.disabled = state.page >= pages - 1;
+    refs.pagePrev.disabled = state.page <= 0;
+    refs.pageNext.disabled = state.page >= pages - 1;
 
     let content = '';
     if (!state.books.length) {
@@ -1330,13 +1376,8 @@ function renderShelf() {
         </div>`;
     }
 
-    root.classList.toggle('wbv-sorting', state.sorting);
-    refs.sortButton.textContent = state.sorting ? '完成排序' : '编辑排序';
-    refs.sortButton.setAttribute('aria-pressed', String(state.sorting));
-    refs.sortButton.classList.toggle('active', state.sorting);
-    refs.sortHint.hidden = !state.sorting;
     refs.shelfZone.innerHTML = content + (state.sorting ? '' : detailHtml(slice));
-    if (sortDrag?.active) findSortBook(sortDrag.name)?.classList.add('wbv-sort-source');
+    renderSortControls(list);
 }
 
 function spineBookHtml(book, slice) {
@@ -1426,17 +1467,15 @@ function detailHtml(slice) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 跨层长按排序                                                        */
+/* 跨层点选排序                                                        */
 /* ------------------------------------------------------------------ */
 
-let sortDrag = null;
-
-function findSortBook(name) {
-    return [...refs.shelfZone.querySelectorAll('[data-book]')].find((book) => book.dataset.book === name);
+function clearSortSelection() {
+    state.sortSource = null;
+    state.sortTarget = null;
 }
 
 function toggleSortMode() {
-    stopSortDrag();
     if (state.sorting && state.orderDirty) {
         const names = state.books.map((book) => book.name);
         if (!writeJson(KEYS.bookOrder, names)) {
@@ -1448,146 +1487,113 @@ function toggleSortMode() {
         toast('已保存书架顺序');
     }
     state.sorting = !state.sorting;
+    state.sortMode = null;
+    clearSortSelection();
     renderShelf();
     return true;
 }
 
-// 只重排筛选结果占用的位置；搜索/分组中看不到的书留在原位。
-function moveVisibleBook(name, index) {
+function renderSortControls(list = currentList()) {
+    root.classList.toggle('wbv-sorting', state.sorting);
+    refs.sortButton.textContent = state.sorting ? '完成排序' : '编辑排序';
+    refs.sortButton.setAttribute('aria-pressed', String(state.sorting));
+    refs.sortButton.classList.toggle('active', state.sorting);
+    refs.sortTools.hidden = !state.sorting;
+    if (!state.sorting) return;
+
+    // 翻层不清空选择；如果当前筛选已看不到被选书籍，丢弃失效的选择。
+    if (state.sortSource !== null && !list.some((book) => book.name === state.sortSource)) clearSortSelection();
+    if (state.sortTarget !== null && !list.some((book) => book.name === state.sortTarget)) state.sortTarget = null;
+    const { sortMode: mode, sortSource: source, sortTarget: target } = state;
+    for (const button of refs.sortModeButtons) {
+        const active = button.dataset.mode === mode;
+        button.classList.toggle('active', active);
+        button.setAttribute('aria-pressed', String(active));
+    }
+    refs.sortSelection.hidden = source === null;
+    for (const button of refs.sortInsertButtons) button.hidden = target === null;
+
+    let hint;
+    if (!mode) hint = '先选择排序方式。';
+    else if (list.length < 2) hint = '当前列表至少需要两本书才能排序。';
+    else if (source === null) hint = mode === 'swap' ? '点选第一本书。' : '点选要移动的书。';
+    else if (mode === 'swap') hint = `已选「${source}」，再点另一本书进行对换，可翻层选择。`;
+    else if (target === null) hint = `已选「${source}」，再点一本参照书，可翻层选择。`;
+    else hint = `将「${source}」插到「${target}」前面还是后面？`;
+    if (refs.sortHint.textContent !== hint) refs.sortHint.textContent = hint;
+
+    for (const book of refs.shelfZone.querySelectorAll('[data-book]')) {
+        const isSource = book.dataset.book === source;
+        const isTarget = book.dataset.book === target;
+        book.classList.toggle('wbv-sort-source', isSource);
+        book.classList.toggle('wbv-sort-target', isTarget);
+        book.setAttribute('aria-pressed', String(isSource || isTarget));
+    }
+}
+
+function setSortMode(mode) {
+    if (!state.sorting || !['swap', 'insert'].includes(mode) || state.sortMode === mode) return;
+    state.sortMode = mode;
+    clearSortSelection();
+    renderSortControls();
+}
+
+function chooseSortBook(name) {
+    const list = currentList();
+    if (!state.sortMode || list.length < 2 || !list.some((book) => book.name === name)) return;
+    if (state.sortSource === null) {
+        state.sortSource = name;
+    } else if (state.sortSource === name) {
+        clearSortSelection();
+    } else if (state.sortMode === 'swap') {
+        applySortOrder(name, 'swap');
+        return;
+    } else {
+        state.sortTarget = state.sortTarget === name ? null : name;
+    }
+    renderSortControls(list);
+    if (state.sortTarget !== null) refs.sortInsertButtons[0].focus();
+}
+
+// 只重排当前筛选结果占用的槽位，不移动搜索、分组或聊天筛选以外的书。
+function applySortOrder(targetName, position) {
+    if (!state.sorting || state.sortSource === null) return;
+    if (position === 'swap' ? state.sortMode !== 'swap' :
+        state.sortMode !== 'insert' || !['before', 'after'].includes(position)) return;
+
     const list = currentList().slice();
-    const from = list.findIndex((book) => book.name === name);
-    index = clamp(index, 0, list.length - 1);
-    if (from < 0 || from === index) return false;
+    const from = list.findIndex((book) => book.name === state.sortSource);
+    const to = list.findIndex((book) => book.name === targetName);
+    if (from < 0 || to < 0 || from === to) return;
+
+    if (position === 'swap') {
+        [list[from], list[to]] = [list[to], list[from]];
+    } else {
+        const index = to - Number(from < to) + Number(position === 'after');
+        if (index === from) {
+            clearSortSelection();
+            renderSortControls(list);
+            refs.sortModeButtons[1].focus({ preventScroll: true });
+            toast('书籍已在所选位置，顺序未改变');
+            return;
+        }
+        list.splice(index, 0, list.splice(from, 1)[0]);
+    }
+
     const visible = new Set(list.map((book) => book.name));
-    list.splice(index, 0, list.splice(from, 1)[0]);
     let i = 0;
     state.books = state.books.map((book) => visible.has(book.name) ? list[i++] : book);
     state.bookOrder = state.books.map((book) => book.name);
     state.orderDirty = true;
-    state.page = Math.floor(index / pageSize());
+    const sourceName = state.sortSource;
+    clearSortSelection();
+    // 保持在用户刚才浏览的层；边界插入可能让书落到紧邻的一层。
     renderShelf();
-    return true;
-}
-
-function startSortPress(event) {
-    if (!state.sorting || sortDrag || dismissPanelDialog || !event.isPrimary || event.button !== 0) return;
-    const book = event.target.closest('[data-book]');
-    if (!book || !refs.shelfZone.contains(book)) return;
-
-    const controller = new AbortController();
-    const drag = sortDrag = {
-        name: book.dataset.book,
-        pointer: event.pointerId,
-        host: root,
-        controller,
-        x: event.clientX,
-        y: event.clientY,
-    };
-    const opts = { signal: controller.signal };
-    drag.pressTimer = setTimeout(() => {
-        if (!book.isConnected) return stopSortDrag();
-        try {
-            // 捕获在不会因翻层而被重绘的根节点上。
-            drag.host.setPointerCapture(drag.pointer);
-        } catch {
-            return stopSortDrag();
-        }
-        drag.active = true;
-        drag.ghost = document.createElement('div');
-        drag.ghost.className = 'wbv-sort-ghost';
-        drag.ghost.textContent = drag.name;
-        drag.ghost.setAttribute('aria-hidden', 'true');
-        ensurePortal().appendChild(drag.ghost);
-        book.classList.add('wbv-sort-source');
-        updateSortTarget(drag);
-    }, 280);
-    window.addEventListener('pointermove', (move) => {
-        if (move.pointerId !== drag.pointer) return;
-        if (!drag.active) {
-            if (Math.hypot(move.clientX - drag.x, move.clientY - drag.y) > 10) stopSortDrag();
-            return;
-        }
-        drag.x = move.clientX;
-        drag.y = move.clientY;
-        updateSortTarget(drag);
-    }, opts);
-    window.addEventListener('pointerup', (up) => {
-        if (up.pointerId !== drag.pointer) return;
-        const drop = drag.active ? sortHit(up.clientX, up.clientY).drop : null;
-        stopSortDrag();
-        if (drop) {
-            const from = currentList().findIndex((item) => item.name === drag.name);
-            const first = state.page * pageSize();
-            const last = first + state.lastSlice.length - 1;
-            // 移除起点后索引会移动，但放入的书必须留在松手的层上。
-            moveVisibleBook(drag.name, clamp(drop.index - (from < drop.index ? 1 : 0), first, last));
-        }
-    }, opts);
-    window.addEventListener('pointercancel', (cancel) => {
-        if (cancel.pointerId === drag.pointer) stopSortDrag();
-    }, opts);
-    drag.host.addEventListener('lostpointercapture', (lost) => {
-        if (lost.pointerId === drag.pointer) stopSortDrag();
-    }, opts);
-    window.addEventListener('blur', stopSortDrag, opts);
-}
-
-function stopSortDrag() {
-    const drag = sortDrag;
-    if (!drag) return;
-    sortDrag = null;
-    drag.controller.abort();
-    clearTimeout(drag.pressTimer);
-    clearTimeout(drag.pageTimer);
-    drag.ghost?.remove();
-    drag.hoverPager?.classList.remove('wbv-sort-hover');
-    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
-    findSortBook(drag.name)?.classList.remove('wbv-sort-source');
-    if (drag.host.hasPointerCapture(drag.pointer)) drag.host.releasePointerCapture(drag.pointer);
-}
-
-function sortHit(x, y) {
-    const hit = document.elementFromPoint(x, y);
-    if (!hit || !root.contains(hit)) return {};
-    const pager = hit.closest('.wbv-pager button:not(:disabled)');
-    if (pager) return { pager };
-    const surface = hit.closest('.wbv-shelf-board, .wbv-grid');
-    if (!surface) return {};
-    const books = [...surface.querySelectorAll('[data-book]')];
-    if (!books.length) return {};
-    // 空隙和空白位置也可放书。网格先找最近的一行，再判断左右半边。
-    const boxDistance = (rect) => Math.max(0, rect.left - x, x - rect.right)
-        + (state.mode === 'grid' ? Math.max(0, rect.top - y, y - rect.bottom) * 2 : 0);
-    const book = hit.closest('[data-book]') || books.reduce((best, item) => (
-        boxDistance(item.getBoundingClientRect()) < boxDistance(best.getBoundingClientRect()) ? item : best
-    ));
-    const rect = book.getBoundingClientRect();
-    const after = x >= rect.left + rect.width / 2;
-    return { drop: { book, after, index: state.page * pageSize() + books.indexOf(book) + Number(after) } };
-}
-
-function updateSortTarget(drag) {
-    drag.ghost.style.transform = `translate(${drag.x + 12}px, ${drag.y + 12}px)`;
-    const { pager, drop } = sortHit(drag.x, drag.y);
-    if (pager !== drag.hoverPager) {
-        clearTimeout(drag.pageTimer);
-        drag.hoverPager?.classList.remove('wbv-sort-hover');
-        drag.hoverPager = pager;
-        if (pager) {
-            pager.classList.add('wbv-sort-hover');
-            const flip = () => {
-                if (sortDrag !== drag || sortHit(drag.x, drag.y).pager !== pager) return;
-                state.page += pager.dataset.act === 'page-next' ? 1 : -1;
-                renderShelf();
-                if (!pager.disabled) drag.pageTimer = setTimeout(flip, 800);
-                else updateSortTarget(drag);
-            };
-            drag.pageTimer = setTimeout(flip, 500);
-        }
-    }
-    drag.marker?.classList.remove('wbv-sort-before', 'wbv-sort-after');
-    drag.marker = drop?.book;
-    drop?.book.classList.add(drop.after ? 'wbv-sort-after' : 'wbv-sort-before');
+    const booksOnPage = [...refs.shelfZone.querySelectorAll('[data-book]')];
+    const focusBook = booksOnPage.find((book) => book.dataset.book === sourceName)
+        ?? booksOnPage.find((book) => book.dataset.book === targetName);
+    (focusBook ?? refs.sortButton).focus({ preventScroll: true });
+    toast(position === 'swap' ? '已对换两本书' : '已插入书籍');
 }
 
 /* ------------------------------------------------------------------ */
@@ -2095,8 +2101,14 @@ async function onRootClick(event) {
     }
 
     const bookEl = event.target.closest('[data-book]');
-    if (bookEl && !state.sorting) {
-        await selectBook(bookEl.dataset.book);
+    if (bookEl && refs.shelfZone.contains(bookEl)) {
+        if (state.sorting) {
+            event.preventDefault();
+            event.stopPropagation();
+            chooseSortBook(bookEl.dataset.book);
+        } else {
+            await selectBook(bookEl.dataset.book);
+        }
     }
 }
 
@@ -2170,7 +2182,7 @@ function onRootInput(event) {
         refs.replaceResult.textContent = '';
         updateBatchControls();
     } else if (role === 'shelf-search') {
-        stopSortDrag();
+        clearSortSelection();
         state.query = event.target.value;
         state.page = 0;
         renderShelf();
@@ -2263,8 +2275,19 @@ async function handleAction(action, el) {
         case 'sort':
             toggleSortMode();
             return;
+        case 'sort-mode':
+            setSortMode(el.dataset.mode);
+            return;
+        case 'sort-clear':
+            if (!state.sorting) return;
+            clearSortSelection();
+            renderSortControls();
+            [...refs.sortModeButtons].find((button) => button.dataset.mode === state.sortMode)?.focus({ preventScroll: true });
+            return;
+        case 'sort-insert':
+            if (state.sortTarget !== null) applySortOrder(state.sortTarget, el.dataset.position);
+            return;
         case 'book-model':
-            stopSortDrag();
             chooseBookModel();
             return;
         case 'independent-book-model':
@@ -2272,24 +2295,22 @@ async function handleAction(action, el) {
             chooseBookModel(state.selected);
             return;
         case 'page-prev':
-            stopSortDrag();
-            state.page = Math.max(0, state.page - 1);
-            renderShelf();
+            setShelfPage(state.page - 1);
             return;
         case 'page-next':
-            stopSortDrag();
-            state.page += 1;
-            renderShelf();
+            setShelfPage(state.page + 1);
+            return;
+        case 'page-jump':
+            jumpToShelfPage();
             return;
         case 'clear-search':
-            stopSortDrag();
+            clearSortSelection();
             state.query = '';
             if (refs.shelfSearch) refs.shelfSearch.value = '';
             state.page = state.selected ? pageOfBook(state.selected) : 0;
             renderShelf();
             return;
         case 'mode':
-            stopSortDrag();
             state.mode = state.mode === 'grid' ? 'shelf' : 'grid';
             state.gridOpenedBook = null;
             writeSetting('mode', state.mode);
@@ -2312,11 +2333,10 @@ async function handleAction(action, el) {
             await adapter.exportBook?.(state.selected);
             return;
         case 'manage-book-groups':
-            stopSortDrag();
             openGroupManager('book', state.selected);
             return;
         case 'view-groups':
-            stopSortDrag();
+            clearSortSelection();
             state.showGroups = !state.showGroups;
             if (!state.showGroups) state.activeGroup = null;
             renderGroups();
@@ -2326,7 +2346,7 @@ async function handleAction(action, el) {
             refreshBindingStatus({ toggleChatFilter: true });
             return;
         case 'filter-group':
-            stopSortDrag();
+            clearSortSelection();
             state.activeGroup = group || null;
             state.page = 0;
             renderGroups();
