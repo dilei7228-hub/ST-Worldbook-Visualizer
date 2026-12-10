@@ -195,18 +195,9 @@ function applyAccent() {
     }
 }
 
-const BOOK_SVG = `<svg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-<rect width="150" height="210" rx="4" fill="#ffffff"/>
-<rect width="16" height="210" fill="#000000" opacity="0.13"/>
-<rect x="15" y="0" width="3" height="210" fill="#000000" opacity="0.28"/>
-<rect x="130" y="0" width="20" height="210" fill="#000000" opacity="0.09"/>
-<rect x="0.5" y="0.5" width="149" height="209" rx="4" fill="none" stroke="#000000" stroke-opacity="0.35"/>
-</svg>`;
+const BOOK_SVG = `![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LWJvb2stbW9kZWwiIHZpZXdCb3g9IjAgMCAxNTAgMjEwIiB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMTUwIiBoZWlnaHQ9IjIxMCI+CjxyZWN0IHdpZHRoPSIxNTAiIGhlaWdodD0iMjEwIiByeD0iNCIgZmlsbD0iI2ZmZmZmZiIvPgo8cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMjEwIiBmaWxsPSIjMDAwMDAwIiBvcGFjaXR5PSIwLjEzIi8+CjxyZWN0IHg9IjE1IiB5PSIwIiB3aWR0aD0iMyIgaGVpZ2h0PSIyMTAiIGZpbGw9IiMwMDAwMDAiIG9wYWNpdHk9IjAuMjgiLz4KPHJlY3QgeD0iMTMwIiB5PSIwIiB3aWR0aD0iMjAiIGhlaWdodD0iMjEwIiBmaWxsPSIjMDAwMDAwIiBvcGFjaXR5PSIwLjA5Ii8+CjxyZWN0IHg9IjAuNSIgeT0iMC41IiB3aWR0aD0iMTQ5IiBoZWlnaHQ9IjIwOSIgcng9IjQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLW9wYWNpdHk9IjAuMzUiLz4KPC9zdmc+)`;
 
-const STITCH_SVG = `<svg class="wbv-book-decoration" viewBox="0 0 160 200" preserveAspectRatio="none" aria-hidden="true">
-    <path d="M12 0v200 M0 24h12 M0 75h12 M0 125h12 M0 176h12" fill="none" stroke="#efddba" stroke-width="2.5"/>
-    <path d="M12 24h.1 M12 75h.1 M12 125h.1 M12 176h.1" fill="none" stroke="#8c7159" stroke-width="5" stroke-linecap="round"/>
-</svg>`;
+const STITCH_SVG = `![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LWJvb2stZGVjb3JhdGlvbiIgdmlld0JveD0iMCAwIDE2MCAyMDAiIHByZXNlcnZlQXNwZWN0UmF0aW89Im5vbmUiIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMTYwIiBoZWlnaHQ9IjIwMCI+CiAgICA8cGF0aCBkPSJNMTIgMHYyMDAgTTAgMjRoMTIgTTAgNzVoMTIgTTAgMTI1aDEyIE0wIDE3NmgxMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZWZkZGJhIiBzdHJva2Utd2lkdGg9IjIuNSIvPgogICAgPHBhdGggZD0iTTEyIDI0aC4xIE0xMiA3NWguMSBNMTIgMTI1aC4xIE0xMiAxNzZoLjEiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhjNzE1OSIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KPC9zdmc+)`;
 
 const BOOK_MODELS = [
     { id: 'classic', name: '经典默认', width: 5, height: 7, description: '原来的玻璃书架书模，保留经典书脊和柔和阴影。', decoration: BOOK_SVG },
@@ -218,6 +209,7 @@ const BOOK_MODELS = [
 
 const KEYS = {
     colors: 'wbv1:colors',
+    palettes: 'wbv1:color-palettes',
     spines: 'wbv1:spines',
     covers: 'wbv1:covers',
     groups: 'wbv1:groups',
@@ -241,6 +233,7 @@ const state = {
     lastSlice: null,
     query: '',
     colors: {},
+    palettes: [],
     spines: {},
     covers: {},
     groups: {},
@@ -358,6 +351,15 @@ function toHex([r, g, b]) {
     return `#${value(r)}${value(g)}${value(b)}`;
 }
 
+function normalizeHexColor(value) {
+    const text = String(value || '').trim().replace(/^#/, '');
+    if (/^[0-9a-f]{3}$/i.test(text)) {
+        return `#${[...text].map((char) => char + char).join('').toLowerCase()}`;
+    }
+    if (/^[0-9a-f]{6}$/i.test(text)) return `#${text.toLowerCase()}`;
+    return null;
+}
+
 function shade(hex, amount) {
     const [r, g, b] = parseHex(hex);
     const target = amount < 0 ? 0 : 255;
@@ -471,6 +473,10 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.orderDirty = false;
     state.gridOpenedBook = null;
     state.colors = readJson(KEYS.colors, {});
+    const savedPalettes = readJson(KEYS.palettes, []);
+    state.palettes = Array.isArray(savedPalettes)
+        ? [...new Set(savedPalettes.map(normalizeHexColor).filter(Boolean))]
+        : [];
     state.spines = readJson(KEYS.spines, {});
     state.covers = readJson(KEYS.covers, {});
     state.groups = readJson(KEYS.groups, {});
@@ -597,10 +603,7 @@ function shellHtml() {
     </div>
 
     <div class="wbv-search">
-        <svg class="wbv-search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6"/>
-            <path d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
+        ![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LXNlYXJjaC1pY29uIiB2aWV3Qm94PSIwIDAgMjQgMjQiIGZpbGw9Im5vbmUiIGFyaWEtaGlkZGVuPSJ0cnVlIiB3aWR0aD0iMjQiIGhlaWdodD0iMjQiPgogICAgICAgICAgICA8Y2lyY2xlIGN4PSIxMSIgY3k9IjExIiByPSI2LjUiIHN0cm9rZT0iY3VycmVudENvbG9yIiBzdHJva2Utd2lkdGg9IjEuNiIvPgogICAgICAgICAgICA8cGF0aCBkPSJNMTYgMTZsNCA0IiBzdHJva2U9ImN1cnJlbnRDb2xvciIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICAgIDwvc3ZnPg==)
         <input type="search" data-role="shelf-search" placeholder="搜索世界书，快速跳转" autocomplete="off">
         <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
     </div>
@@ -2639,13 +2642,19 @@ function chooseBookModel() {
 }
 
 async function editBookColor(name, trigger) {
-    const initialColor = state.mode === 'grid' ? coverColor(name) : spineColor(name);
+    const initialColor = normalizeHexColor(state.mode === 'grid' ? coverColor(name) : spineColor(name)) || '#ffffff';
     const { onDismiss, body, close } = openModal(`
         <form class="wbv-color-form">
             <h3>书本配色</h3>
             <div data-role="color-picker">
                 <p>为「${esc(name)}」选择一种颜色，再选择要变色的部位。</p>
-                <label class="wbv-color-option">颜色 <input type="color" data-role="book-color" value="${esc(initialColor)}"></label>
+                <label class="wbv-color-option wbv-color-field">
+                    <span>颜色</span>
+                    <input type="color" data-role="book-color" value="${esc(initialColor)}" aria-label="选择颜色">
+                    <input class="wbv-color-code" type="text" data-role="color-hex" value="${esc(initialColor.toUpperCase())}"
+                        maxlength="7" inputmode="text" autocomplete="off" spellcheck="false" aria-label="颜色编码">
+                </label>
+                <p class="wbv-color-error" data-role="color-error" role="alert" hidden>请输入有效的 HEX 编码，例如 #A1B2C3。</p>
             </div>
             <div data-role="color-scope" hidden>
                 <p>请选择要变色的部位。未勾选的部位保持原色。</p>
@@ -2656,15 +2665,108 @@ async function editBookColor(name, trigger) {
                 <button type="button" data-role="color-cancel">取消</button>
                 <button type="submit" class="primary" data-role="color-confirm">确认颜色</button>
             </div>
+            <div class="wbv-color-favorites" data-role="color-favorites">
+                <div class="wbv-palette-save-row">
+                    <button class="wbv-btn" type="button" data-role="save-palette">＋ 保存当前配色</button>
+                </div>
+                <section class="wbv-saved-palettes" aria-label="已保存的配色">
+                    <div class="wbv-saved-palettes-heading">已保存配色 <small>点击卡片使用，点击上方 × 删除</small></div>
+                    <div class="wbv-palette-list" data-role="saved-palettes" role="list"></div>
+                </section>
+            </div>
         </form>
     `);
     const form = body.querySelector('form');
     const picker = form.querySelector('[data-role="color-picker"]');
     const scope = form.querySelector('[data-role="color-scope"]');
+    const favorites = form.querySelector('[data-role="color-favorites"]');
     const input = form.querySelector('[data-role="book-color"]');
+    const hexInput = form.querySelector('[data-role="color-hex"]');
+    const colorError = form.querySelector('[data-role="color-error"]');
+    const paletteList = form.querySelector('[data-role="saved-palettes"]');
+    const savePaletteButton = form.querySelector('[data-role="save-palette"]');
     const ok = form.querySelector('[data-role="color-confirm"]');
     const cancel = form.querySelector('[data-role="color-cancel"]');
     const { spine, cover } = form.elements;
+
+    const renderSavedPalettes = () => {
+        if (!state.palettes.length) {
+            paletteList.innerHTML = '<div class="wbv-palette-empty">还没有保存的配色</div>';
+            return;
+        }
+        paletteList.innerHTML = state.palettes.map((color) => `
+            <div class="wbv-palette-item" role="listitem">
+                <button class="wbv-palette-delete" type="button" data-color="${esc(color)}" aria-label="删除配色 ${esc(color)}" title="删除配色">×</button>
+                <button class="wbv-palette-select" type="button" data-color="${esc(color)}" aria-label="使用配色 ${esc(color)}" title="使用 ${esc(color)}">
+                    <span class="wbv-palette-swatch" style="--wbv-swatch:${esc(color)}"></span>
+                    <span class="wbv-palette-code">${esc(color.toUpperCase())}</span>
+                </button>
+            </div>
+        `).join('');
+    };
+
+    const syncFromHex = ({ showError = false, format = false } = {}) => {
+        const color = normalizeHexColor(hexInput.value);
+        const valid = Boolean(color);
+        savePaletteButton.disabled = !valid;
+        hexInput.setAttribute('aria-invalid', String(!valid));
+        colorError.hidden = !showError || valid;
+        if (valid) {
+            input.value = color;
+            if (format) hexInput.value = color.toUpperCase();
+        }
+        return color;
+    };
+
+    const setColor = (value) => {
+        const color = normalizeHexColor(value);
+        if (!color) return;
+        input.value = color;
+        hexInput.value = color.toUpperCase();
+        savePaletteButton.disabled = false;
+        hexInput.setAttribute('aria-invalid', 'false');
+        colorError.hidden = true;
+    };
+
+    const saveCurrentPalette = () => {
+        const color = syncFromHex({ showError: true, format: true });
+        if (!color) return;
+        if (state.palettes.some((item) => item.toLowerCase() === color)) {
+            toast('这个配色已经保存');
+            return;
+        }
+        const next = [...state.palettes, color];
+        if (!writeJson(KEYS.palettes, next)) {
+            toast('配色保存失败，浏览器存储可能已满');
+            return;
+        }
+        state.palettes = next;
+        renderSavedPalettes();
+        toast('配色已保存');
+    };
+
+    renderSavedPalettes();
+    syncFromHex({ format: true });
+    input.addEventListener('input', () => setColor(input.value));
+    hexInput.addEventListener('input', () => syncFromHex());
+    hexInput.addEventListener('change', () => syncFromHex({ showError: true, format: true }));
+    savePaletteButton.addEventListener('click', saveCurrentPalette);
+    paletteList.addEventListener('click', (event) => {
+        const deleteButton = event.target.closest('.wbv-palette-delete');
+        if (deleteButton) {
+            const color = normalizeHexColor(deleteButton.dataset.color);
+            const next = state.palettes.filter((item) => item.toLowerCase() !== color);
+            if (!writeJson(KEYS.palettes, next)) {
+                toast('删除失败，请检查浏览器存储');
+                return;
+            }
+            state.palettes = next;
+            renderSavedPalettes();
+            return;
+        }
+        const selectButton = event.target.closest('.wbv-palette-select');
+        if (selectButton) setColor(selectButton.dataset.color);
+    });
 
     const result = await new Promise((resolve) => {
         const finish = (value) => {
@@ -2673,14 +2775,20 @@ async function editBookColor(name, trigger) {
         };
         form.addEventListener('submit', (event) => {
             event.preventDefault();
+            const color = syncFromHex({ showError: true, format: true });
+            if (!color) {
+                hexInput.focus();
+                return;
+            }
             if (scope.hidden) {
                 picker.hidden = true;
                 scope.hidden = false;
+                favorites.hidden = true;
                 ok.textContent = '应用颜色';
                 ok.disabled = true;
                 spine.focus();
             } else if (spine.checked || cover.checked) {
-                finish({ color: input.value, spine: spine.checked, cover: cover.checked });
+                finish({ color, spine: spine.checked, cover: cover.checked });
             }
         });
         scope.addEventListener('change', () => {
@@ -2690,8 +2798,10 @@ async function editBookColor(name, trigger) {
         onDismiss(() => finish(null));
         body.addEventListener('keydown', (event) => {
             if (event.key === 'Tab') {
-                const fields = (scope.hidden ? [input, cancel, ok] : [spine, cover, cancel, ok])
-                    .filter((field) => !field.disabled);
+                const fields = (scope.hidden
+                    ? [input, hexInput, savePaletteButton, ...paletteList.querySelectorAll('button'), cancel, ok]
+                    : [spine, cover, cancel, ok])
+                    .filter((field) => !field.disabled && !field.hidden);
                 const first = fields[0];
                 const last = fields.at(-1);
                 if (event.shiftKey ? event.target === first : event.target === last) {
@@ -2700,7 +2810,8 @@ async function editBookColor(name, trigger) {
                 }
             }
         });
-        input.focus();
+        hexInput.focus();
+        hexInput.select();
     });
     if (result && root && state.books.some((book) => book.name === name)) {
         let saved = true;
