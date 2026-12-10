@@ -916,12 +916,6 @@
     border: 1px solid var(--wbv-h2);
 }
 
-#wbv-root .wbv-tag button {
-    color: var(--wbv-ink-3);
-    font-size: 11px;
-    line-height: 1;
-}
-
 #wbv-root .wbv-detail-actions {
     display: flex;
     flex-wrap: wrap;
@@ -1349,28 +1343,120 @@
 }
 
 #wbv-root .wbv-page-hint {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: 9px;
-    padding: 7px 9px;
-    border-radius: 11px;
+    margin: 9px 0 0;
     font-size: 10px;
     color: var(--wbv-ink-3);
-    background: var(--wbv-s1);
-    border: 1px dashed var(--wbv-h2);
 }
 
 #wbv-root .wbv-page-jump {
-    flex: 0 0 auto;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 7px;
-    font-size: 10px;
+    display: block;
+    width: 100%;
+    min-height: 36px;
+    margin-top: 7px;
+    padding: 7px 9px;
+    border: 1px dashed var(--wbv-a3);
+    border-radius: 11px;
     color: var(--wbv-ink);
+    background: var(--wbv-s1);
+    font-size: 12px;
+}
+
+#wbv-root .wbv-page-jump:hover:not(:disabled) {
     background: var(--wbv-a1);
-    border: 1px solid var(--wbv-a3);
+}
+
+#wbv-root .wbv-page-jump:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+.wbv-group-modal .wbv-group-pane {
+    margin: 12px 0;
+    padding: 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 12px;
+}
+
+.wbv-group-modal .wbv-group-pane h4 {
+    margin: 0 0 6px;
+    font-size: 13px;
+}
+
+.wbv-group-modal .wbv-group-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    margin-bottom: 7px;
+}
+
+.wbv-group-modal .wbv-group-form input[type='text'] {
+    margin: 0;
+}
+
+.wbv-group-modal .wbv-choice-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 4px 8px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+}
+
+.wbv-group-modal .wbv-choice-strip p {
+    margin: 0;
+}
+
+.wbv-group-modal .wbv-choice-chip,
+.wbv-group-modal .wbv-group-admin-chip {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    min-height: 34px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 999px;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s3);
+    font-size: 12px;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.wbv-group-modal .wbv-choice-chip[aria-pressed='true'] {
+    border-color: var(--wbv-ink);
+    color: var(--wbv-tint);
+    background: var(--wbv-ink);
+    font-weight: 600;
+}
+
+.wbv-group-modal .wbv-group-admin-chip {
+    gap: 4px;
+    padding-right: 3px;
+}
+
+.wbv-group-modal .wbv-group-admin-chip button {
+    flex: 0 0 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    color: var(--wbv-ink);
+    background: var(--wbv-s1);
+    font-size: 16px;
+}
+
+.wbv-group-modal .wbv-group-confirm:not([hidden]) {
+    margin-top: 6px;
+    padding: 8px;
+    border: 1px dashed var(--wbv-h2);
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+}
+
+.wbv-group-modal .wbv-group-error {
+    color: var(--wbv-ink);
+    font-weight: 600;
 }
 
 /* ---------- 阅读模式：彻底隐藏原版条目表单 ---------- */
