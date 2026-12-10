@@ -617,26 +617,37 @@
     pointer-events: none;
 }
 
-#wbv-root .wbv-spine-dot {
+#wbv-root .wbv-side-dot {
     position: absolute;
+    transform: translateX(-50%);
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    border: 1px solid rgba(15, 23, 21, 0.8);
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 3;
+}
+
+#wbv-root .wbv-spine-dot {
     top: 11px;
     left: 50%;
-    transform: translateX(-50%);
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--wbv-ink-4);
-    z-index: 2;
 }
 
-#wbv-root .wbv-spine-dot.on {
-    background: var(--wbv-accent);
-    box-shadow: 0 0 0 2px var(--wbv-a1);
+/* 网格的灯贴在书封左侧边缘，不占用封面或标题的布局空间。 */
+#wbv-root .wbv-grid-side-dot {
+    top: 8px;
+    left: 1px;
 }
 
-#wbv-root .wbv-spine-dot.off {
-    background: var(--wbv-ink-4);
-    box-shadow: 0 0 0 2px var(--wbv-h1);
+#wbv-root .wbv-side-dot.on {
+    background: #8dffcb;
+    box-shadow: 0 0 0 1px rgba(204, 255, 234, 0.7), 0 0 7px #42e4a2;
+}
+
+#wbv-root .wbv-side-dot.off {
+    background: #555c59;
+    box-shadow: 0 0 0 1px rgba(235, 240, 237, 0.25);
 }
 
 /* ---------- 网格书模 ---------- */
