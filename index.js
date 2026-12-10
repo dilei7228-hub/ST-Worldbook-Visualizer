@@ -231,6 +231,8 @@ const KEYS = {
 const state = {
     books: [],
     bindings: new Map(),
+    hasChat: false,
+    chatOnly: false,
     selected: null,
     selectedData: null,
     selectedLoading: false,
@@ -480,6 +482,8 @@ export function onDisable() {
 async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview, script, worldInfo }) {
     adapter = nextAdapter;
     state.bindings = new Map();
+    state.hasChat = false;
+    state.chatOnly = false;
     scope = scopeElement;
     ui = { preview, script, worldInfo };
     scope?.classList.add('wbv-active');
@@ -647,12 +651,13 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
         <button class="wbv-chip" type="button" data-act="import">导入</button>
         <button class="wbv-chip" type="button" data-act="export">导出</button>
+        <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格</button>
+        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版</button>
+        <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
         <button class="wbv-chip" type="button" data-act="view-groups">查看分组</button>
-        <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
-        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版设置</button>
+        <button class="wbv-chip wbv-chat-filter" type="button" data-act="chat-books" data-role="chat-filter" aria-pressed="false" title="请先打开一个聊天" disabled>本窗口世界书</button>
         <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
-        <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
     </div>
     <div id="wbv-sort-hint" hidden>长按书本拖动；在 ‹ 或 › 上停留可翻层，松手放下。</div>
 
@@ -714,6 +719,7 @@ function cacheRefs() {
     refs.groupStrip = get('group-strip');
     refs.modeBtn = get('mode-btn');
     refs.originalBtn = get('original-btn');
+    refs.chatFilter = get('chat-filter');
     refs.readerMini = get('reader-mini');
     refs.readerName = get('reader-name');
     refs.readerTitle = get('reader-title');
@@ -968,12 +974,30 @@ function describeBindings(binding) {
     };
 }
 
-function refreshBindingStatus() {
-    if (!root) return;
+function readBindingState() {
     if (adapter.getBindings) state.bindings = adapter.getBindings();
+    state.hasChat = Boolean(adapter.hasCurrentChat?.());
+    if (state.chatOnly && !state.hasChat) {
+        state.chatOnly = false;
+        state.page = 0;
+    }
+}
+
+function refreshBindingStatus({ toggleChatFilter = false } = {}) {
+    if (!root) return;
+    const wasChatOnly = state.chatOnly;
+    readBindingState();
+    if (toggleChatFilter && state.hasChat) {
+        state.chatOnly = !state.chatOnly;
+        state.page = 0;
+    }
+    if (wasChatOnly || state.chatOnly) stopSortDrag();
+    const selectionChanged = (wasChatOnly || state.chatOnly) && reconcileChatSelection();
+    renderToolbar();
     renderTop();
     renderShelf();
     if (state.reader.open) renderReaderHead();
+    if (selectionChanged && state.selected) void loadSelectedData().then(renderShelf);
 }
 
 function coverOf(name) {
@@ -984,15 +1008,32 @@ function groupsOfBook(name) {
     return Object.keys(state.groups).filter((group) => (state.groups[group] || []).includes(name));
 }
 
+function booksInScope() {
+    return state.chatOnly ? state.books.filter((book) => usageIsOn(bindingsFor(book.name))) : state.books;
+}
+
 function currentList() {
+    const books = booksInScope();
     const query = state.query.trim().toLowerCase();
     if (query) {
-        return state.books.filter((book) => book.name.toLowerCase().includes(query));
+        return books.filter((book) => book.name.toLowerCase().includes(query));
     }
     if (state.activeGroup) {
-        return state.books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
+        return books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
     }
-    return state.books;
+    return books;
+}
+
+// 筛选后不能继续在顶部和详情中操作已被排除的世界书。
+function reconcileChatSelection() {
+    if (state.selected && (!state.chatOnly || usageIsOn(bindingsFor(state.selected)))) return false;
+    const name = (currentList()[0] ?? booksInScope()[0])?.name ?? null;
+    if (name === state.selected) return false;
+    state.selected = name;
+    state.selectedData = null;
+    state.selectedLoading = false;
+    state.gridOpenedBook = null;
+    return true;
 }
 
 function pageSize() {
@@ -1025,7 +1066,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const previous = state.selected;
     const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
-    if (adapter.getBindings) state.bindings = adapter.getBindings();
+    readBindingState();
     ensureColors();
 
     const rename = state.pendingRename;
@@ -1061,6 +1102,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
         state.activeGroup = null;
     }
 
+    if (state.chatOnly) reconcileChatSelection();
     const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
     if (shouldLoad) {
         await loadSelectedData();
@@ -1077,24 +1119,32 @@ async function refreshBooks({ loadSelected = false } = {}) {
     }
 }
 
+let selectedLoadRequest = 0;
+
 async function loadSelectedData() {
-    if (!state.selected) {
+    const name = state.selected;
+    const mountedRoot = root;
+    const request = ++selectedLoadRequest;
+    if (!name) {
         state.selectedData = null;
+        state.selectedLoading = false;
         return;
     }
     state.selectedLoading = true;
     renderShelf();
+    let data = null;
     try {
-        state.selectedData = await adapter.openBook(state.selected);
+        data = await adapter.openBook(name);
     } catch (error) {
         console.error('[WBV] 读取世界书内容失败', error);
-        state.selectedData = null;
     }
+    if (root !== mountedRoot || request !== selectedLoadRequest || name !== state.selected) return;
+    state.selectedData = data;
     state.selectedLoading = false;
 }
 
 async function selectBook(name, { keepReader = false } = {}) {
-    if (!name) return;
+    if (!name || (state.chatOnly && !usageIsOn(bindingsFor(name)))) return;
     const changed = state.selected !== name;
     state.selected = name;
     if (state.mode === 'grid') state.gridOpenedBook = name;
@@ -1135,10 +1185,17 @@ function renderTop() {
 
 function renderToolbar() {
     if (refs.modeBtn) {
-        refs.modeBtn.textContent = state.mode === 'grid' ? '书架模式' : '网格模式';
+        refs.modeBtn.textContent = state.mode === 'grid' ? '书架' : '网格';
     }
     if (refs.originalBtn) {
         refs.originalBtn.classList.toggle('active', state.originalSettings);
+    }
+    if (refs.chatFilter) {
+        refs.chatFilter.disabled = !state.hasChat;
+        refs.chatFilter.classList.toggle('active', state.chatOnly);
+        refs.chatFilter.setAttribute('aria-pressed', String(state.chatOnly));
+        refs.chatFilter.title = !state.hasChat ? '请先打开一个聊天'
+            : state.chatOnly ? '取消本窗口世界书筛选' : '只看当前聊天的全局书、角色书和聊天书';
     }
 }
 
@@ -1181,7 +1238,9 @@ function renderShelf() {
     state.lastSlice = slice;
 
     if (refs.shelfLabel) {
-        if (state.query.trim()) {
+        if (state.chatOnly) {
+            refs.shelfLabel.textContent = `本窗口世界书 · ${list.length} 本`;
+        } else if (state.query.trim()) {
             refs.shelfLabel.textContent = `搜索结果 · ${list.length} 本`;
         } else if (state.activeGroup) {
             refs.shelfLabel.textContent = `分组 · ${state.activeGroup} · ${list.length} 本`;
@@ -1201,7 +1260,12 @@ function renderShelf() {
     if (!state.books.length) {
         content = '<div class="wbv-empty">还没有世界书。点「创建」新建一本，或点「导入」放进第一本书。</div>';
     } else if (!list.length) {
-        content = '<div class="wbv-empty">这一层没有书。换个关键词，或点「全部」分组看看。</div>';
+        if (state.chatOnly) {
+            const message = booksInScope().length ? '没有符合当前搜索或分组条件的世界书。' : '当前聊天没有绑定或全局开启的世界书。';
+            content = `<div class="wbv-empty">${message}</div>`;
+        } else {
+            content = '<div class="wbv-empty">这一层没有书。换个关键词，或点「全部」分组看看。</div>';
+        }
     } else if (state.mode === 'grid') {
         content = `<div class="wbv-grid">${slice.map((book) => gridBookHtml(book, slice)).join('')}</div>`;
     } else {
@@ -1244,12 +1308,15 @@ function gridBookHtml(book, slice) {
     const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
     const face = bookFaceHtml(effectiveBookModel(book.name), { className: 'wbv-face', ...bookCoverOptions(book.name, slice) });
     const enabled = usageIsOn(bindingsFor(book.name));
+    const status = enabled ? '开启' : '未开启';
     return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}"
-        title="${esc(book.name)}" aria-label="${esc(book.name)} · ${enabled ? '当前启用' : '当前未启用'}">
+        title="${esc(book.name)}" aria-label="${esc(book.name)} · ${status}">
         ${face}
         <span class="wbv-book-caption">
             <span class="wbv-book-label">${esc(book.name)}</span>
-            ${sideDotHtml(book.name, 'wbv-grid-side-dot')}
+            <span class="wbv-status wbv-status-readonly ${enabled ? 'on' : 'off'}">
+                <span class="wbv-dot" aria-hidden="true"></span><span>${status}</span>
+            </span>
         </span>
     </button>`;
 }
@@ -2041,6 +2108,9 @@ async function handleAction(action, el) {
             renderGroups();
             renderShelf();
             return;
+        case 'chat-books':
+            refreshBindingStatus({ toggleChatFilter: true });
+            return;
         case 'filter-group':
             stopSortDrag();
             state.activeGroup = group || null;
@@ -2361,8 +2431,8 @@ function mountBackToShelfButton() {
     backToShelfBtn = document.createElement('button');
     backToShelfBtn.type = 'button';
     backToShelfBtn.className = 'wbv-back-shelf';
-    backToShelfBtn.textContent = '书架模式';
-    backToShelfBtn.title = '回到书架模式';
+    backToShelfBtn.textContent = '书架';
+    backToShelfBtn.title = '回到书架';
     backToShelfBtn.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
@@ -3335,12 +3405,15 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
     // 全局选择、角色绑定和聊天元数据彼此独立，不用界面选中状态推断全局。
     const globalNames = () => new Set(Array.isArray(worldInfo.selected_world_info) ? worldInfo.selected_world_info : []);
 
+    const getChatId = (context = globalThis.SillyTavern?.getContext?.()) => script.getCurrentChatId?.() ?? context?.chatId;
+    const isOpenChat = (id) => id !== undefined && id !== null && id !== '';
+
     function getBindings() {
         const names = worldNames();
         const globals = globalNames();
         const context = globalThis.SillyTavern?.getContext?.();
-        const chatId = script.getCurrentChatId?.() ?? context?.chatId;
-        const hasChat = chatId !== undefined && chatId !== null && chatId !== '';
+        const chatId = getChatId(context);
+        const hasChat = isOpenChat(chatId);
         const characters = script.characters ?? context?.characters ?? [];
         const currentId = script.this_chid ?? context?.characterId;
         // 群聊没有固定的当前角色；不将轮流回复或查看角色卡误认成单聊。
@@ -3467,6 +3540,7 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         },
 
         getBindings,
+        hasCurrentChat: () => isOpenChat(getChatId()),
 
         async setEnabled(name, enabled) {
             const target = document.getElementById('world_info');
