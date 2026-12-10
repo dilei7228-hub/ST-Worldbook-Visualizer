@@ -888,13 +888,17 @@ function usageIsOn(binding) {
 function describeBindings(binding) {
     const modes = [];
     if (binding.global) modes.push('全局书');
-    if (binding.characters.length) modes.push('角色书');
+    if (binding.characters.some((character) => character.roleBook)) modes.push('角色书');
     if (binding.chatName) modes.push('聊天书');
-    const characters = binding.characters.map(({ name, main, extra }) =>
-        `${name}（${main && extra ? '主书、附加书' : main ? '主书' : '附加书'}）`);
+    const characters = binding.characters.map(({ name, roleBook, chatBook }) => {
+        const types = [];
+        if (roleBook) types.push('角色书');
+        if (chatBook) types.push('聊天书');
+        return `${name}（${types.join('、')}）`;
+    });
     return {
         modes: modes.join('、') || '未绑定',
-        characters: characters.length ? `绑定角色（${characters.length}）：${characters.join('、')}` : '',
+        characters: characters.length ? `绑定角色：${characters.join('、')}` : '',
         chat: binding.chatName ? `当前聊天：${binding.chatName}` : '',
     };
 }
@@ -1150,13 +1154,17 @@ function spineBookHtml(book, slice) {
     const width = 25 + ((seed >> 3) % 10);
     const palette = paletteOf(book.name, slice);
     const active = state.selected === book.name ? 'is-active' : '';
-    const dot = usageIsOn(bindingsFor(book.name)) ? 'on' : 'off';
     return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
         style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}">
-        <span class="wbv-spine-dot ${dot}" aria-hidden="true"></span>
+        ${sideDotHtml(book.name, 'wbv-spine-dot')}
         <span class="wbv-spine-title">${esc(book.name)}</span>
     </button>`;
+}
+
+function sideDotHtml(name, position) {
+    const stateClass = usageIsOn(bindingsFor(name)) ? 'on' : 'off';
+    return `<span class="wbv-side-dot ${position} ${stateClass}" aria-hidden="true"></span>`;
 }
 
 function gridBookHtml(book, slice) {
@@ -1166,6 +1174,7 @@ function gridBookHtml(book, slice) {
     const face = bookFaceHtml(bookModelOf(state.bookModel), {
         className: 'wbv-face',
         ...bookCoverOptions(book.name, slice),
+        children: sideDotHtml(book.name, 'wbv-grid-side-dot'),
     });
     return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" title="${esc(book.name)}">
         ${face}
@@ -3044,15 +3053,23 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
             const avatar = character?.avatar;
             if (!avatar) continue;
             const file = getCharaFilename?.(null, { manualAvatarKey: avatar }) ?? avatar.replace(/\.[^/.]+$/, '');
+            // 原版角色卡的直接绑定和附加绑定都归为「角色书」。
             const main = character.data?.extensions?.world;
-            const extras = extrasByFile.get(file) ?? new Set();
+            const extras = extrasByFile.get(file);
             const books = new Set(extras);
             if (main) books.add(main);
+            if (character === current && chatBook) books.add(chatBook);
             for (const name of books) {
                 const binding = known.get(name);
                 if (!binding) continue;
-                binding.characters.push({ name: character.name || file, main: name === main, extra: extras.has(name) });
-                if (character === current) binding.currentCharacter = true;
+                const roleBook = name === main || Boolean(extras?.has(name));
+                const isCurrentCharacter = character === current;
+                binding.characters.push({
+                    name: character.name || file,
+                    roleBook,
+                    chatBook: isCurrentCharacter && name === chatBook,
+                });
+                if (isCurrentCharacter && roleBook) binding.currentCharacter = true;
             }
         }
         return known;
