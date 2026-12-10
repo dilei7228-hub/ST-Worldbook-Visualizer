@@ -410,14 +410,15 @@
 
 #wbv-root .wbv-shelf-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 5px 8px;
     margin: 3px 1px 7px;
 }
 
 #wbv-root .wbv-shelf-label {
-    flex: 1 1 auto;
+    flex: 1 1 105px;
     min-width: 0;
     font-size: 11px;
     letter-spacing: 0.09em;
@@ -430,22 +431,50 @@
 
 #wbv-root .wbv-pager {
     flex: 0 0 auto;
-    display: inline-flex;
+    display: grid;
+    grid-template-columns: auto auto auto auto auto;
     align-items: center;
-    gap: 4px;
+    gap: 3px 4px;
+    margin-left: auto;
 }
 
-#wbv-root .wbv-pager button {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--wbv-ink-3);
-    font-size: 15px;
+#wbv-root .wbv-pager button,
+#wbv-root .wbv-pager input {
+    min-height: 32px;
+    margin: 0;
+    border-radius: 8px;
+    color: var(--wbv-ink);
     background: var(--wbv-s1);
     border: 1px solid var(--wbv-h2);
+}
+
+#wbv-root .wbv-page-arrow {
+    width: 32px;
+    font-size: 18px;
+}
+
+#wbv-root .wbv-page-go {
+    padding: 0 8px;
+    font-size: 11px;
+}
+
+#wbv-root .wbv-pager input {
+    width: 3.75em;
+    padding: 0 3px;
+    text-align: center;
+    font-size: 14px;
+}
+
+#wbv-root .wbv-page-count,
+#wbv-root #wbv-page-hint {
+    font-size: 10.5px;
+    color: var(--wbv-ink-2);
+    white-space: nowrap;
+}
+
+#wbv-root #wbv-page-hint {
+    grid-column: 1 / -1;
+    justify-self: center;
 }
 
 #wbv-root .wbv-pager button:disabled {
@@ -2537,65 +2566,49 @@
     border-radius: 999px;
 }
 
-#wbv-sort-hint {
+#wbv-root .wbv-sort-tools {
+    display: grid;
+    gap: 6px;
     margin: 0 0 8px;
-    color: var(--wbv-ink-2);
-    font-size: 11.5px;
+    padding: 8px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 12px;
+    background: var(--wbv-s1);
 }
 
-#wbv-root.wbv-sorting [data-book] {
-    touch-action: none;
-    user-select: none;
-    -webkit-user-select: none;
-    -webkit-touch-callout: none;
-    cursor: grab;
+#wbv-root .wbv-sort-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+#wbv-root .wbv-sort-tools[hidden],
+#wbv-root .wbv-sort-tools [hidden] {
+    display: none;
+}
+
+#wbv-root .wbv-sort-tools .wbv-chip {
+    min-height: 32px;
+}
+
+#wbv-sort-hint {
+    color: var(--wbv-ink-2);
+    font-size: 12px;
+    overflow-wrap: anywhere;
 }
 
 #wbv-root.wbv-sorting .wbv-shelf-row {
     justify-content: safe center;
 }
 
-#wbv-root.wbv-sorting .wbv-pager button {
-    width: 36px;
-    height: 34px;
-}
-
-#wbv-root .wbv-pager .wbv-sort-hover {
-    background: var(--wbv-a2);
-    border-color: var(--wbv-accent);
-    color: var(--wbv-ink);
-}
-
-#wbv-root .wbv-sort-source {
-    opacity: 0.4;
-}
-
-#wbv-root .wbv-sort-before {
+#wbv-root.wbv-sorting .wbv-sort-source,
+#wbv-root.wbv-sorting .wbv-sort-target {
     outline: 2px solid var(--wbv-accent);
-    box-shadow: -5px 0 var(--wbv-accent);
+    outline-offset: -2px;
 }
 
-#wbv-root .wbv-sort-after {
-    outline: 2px solid var(--wbv-accent);
-    box-shadow: 5px 0 var(--wbv-accent);
-}
-
-#wbv-portal > .wbv-sort-ghost {
-    position: absolute;
-    top: 0;
-    left: 0;
-    box-sizing: border-box;
-    max-width: min(50vw, 240px);
-    padding: 6px 11px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    border: 1px solid var(--wbv-accent);
-    border-radius: 999px;
-    background: var(--wbv-tint);
-    color: var(--wbv-ink);
-    font-size: 12px;
-    pointer-events: none;
+#wbv-root.wbv-sorting .wbv-sort-target {
+    outline-style: dashed;
 }
 
 .wbv-modal [data-role="prompt-error"] {
