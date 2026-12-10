@@ -229,6 +229,7 @@ const KEYS = {
 
 const state = {
     books: [],
+    bindings: new Map(),
     selected: null,
     selectedData: null,
     selectedLoading: false,
@@ -266,6 +267,7 @@ let adapter = null;
 let root = null;
 let scope = null;
 let ui = null;
+let stopBindingWatch = null;
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                */
@@ -410,8 +412,8 @@ export async function init() {
         const worldInfo = await import('../../../../scripts/world-info.js');
         const { Popup, POPUP_RESULT } = await import('../../../../scripts/popup.js');
         const { translate } = await import('../../../../scripts/i18n.js');
-        const { getSanitizedFilename, equalsIgnoreCaseAndAccents } = await import('../../../../scripts/utils.js');
-        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents });
+        const { getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename } = await import('../../../../scripts/utils.js');
+        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename });
 
         const host = document.getElementById('wi-holder');
         const worldInfoScope = document.getElementById('WorldInfo');
@@ -432,6 +434,8 @@ export async function init() {
         });
     } catch (error) {
         console.error('[WBV] 初始化失败', error);
+        stopBindingWatch?.();
+        stopBindingWatch = null;
         releaseDrawerLock?.();
         releaseDrawerLock = null;
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
@@ -446,6 +450,8 @@ export async function init() {
 
 export function onDisable() {
     try {
+        stopBindingWatch?.();
+        stopBindingWatch = null;
         stopSortDrag();
         dismissPanelDialog?.();
         releaseDrawerLock?.();
@@ -469,6 +475,7 @@ export function onDisable() {
 
 async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview, script, worldInfo }) {
     adapter = nextAdapter;
+    state.bindings = new Map();
     scope = scopeElement;
     ui = { preview, script, worldInfo };
     scope?.classList.add('wbv-active');
@@ -514,6 +521,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     }
 
     adapter.onBooksChanged?.(debounce(() => refreshBooks(), 160));
+    stopBindingWatch = adapter.onBindingsChanged?.(refreshBindingStatus) ?? null;
     adapter.onBookUpdated?.((name, data) => {
         if (!name) {
             refreshBooks();
@@ -604,9 +612,17 @@ function shellHtml() {
         <button class="wbv-round" type="button" data-act="prev" aria-label="上一本">‹</button>
         <div class="wbv-title-block">
             <div class="wbv-bookname" data-role="bookname">还没有世界书</div>
-            <button class="wbv-status off" type="button" data-act="toggle-global" data-role="status">
-                <span class="wbv-dot"></span><span data-role="status-text">全局世界书未启用</span>
-            </button>
+            <div class="wbv-status-row" role="group" aria-label="所选世界书的绑定状态">
+                <button class="wbv-status off" type="button" data-act="toggle-global" data-role="status-global" aria-pressed="false">
+                    <span class="wbv-dot" aria-hidden="true"></span><span>全局书</span>
+                </button>
+                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-character" aria-disabled="true">
+                    <span class="wbv-dot" aria-hidden="true"></span><span>角色书</span>
+                </button>
+                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-chat" aria-disabled="true">
+                    <span class="wbv-dot" aria-hidden="true"></span><span>聊天书</span>
+                </button>
+            </div>
         </div>
         <button class="wbv-round" type="button" data-act="next" aria-label="下一本">›</button>
     </div>
@@ -682,8 +698,9 @@ const refs = {};
 function cacheRefs() {
     const get = (role) => root.querySelector(`[data-role="${role}"]`);
     refs.bookname = get('bookname');
-    refs.status = get('status');
-    refs.statusText = get('status-text');
+    refs.statusGlobal = get('status-global');
+    refs.statusCharacter = get('status-character');
+    refs.statusChat = get('status-chat');
     refs.shelfSearch = get('shelf-search');
     refs.shelfLabel = get('shelf-label');
     refs.shelfZone = get('shelf-zone');
@@ -854,8 +871,40 @@ function renameVisuals(oldName, newName) {
     }
 }
 
-function isEnabled(name) {
-    return Boolean(state.books.find((book) => book.name === name)?.enabled);
+function bindingsFor(name) {
+    return state.bindings.get(name) ?? {
+        // 兼容旧版预览适配器。正式环境只读取原版的独立绑定字段。
+        global: Boolean(ui?.preview && state.books.find((book) => book.name === name)?.enabled),
+        characters: [],
+        currentCharacter: false,
+        chatName: '',
+    };
+}
+
+function usageIsOn(binding) {
+    return binding.global || binding.currentCharacter || Boolean(binding.chatName);
+}
+
+function describeBindings(binding) {
+    const modes = [];
+    if (binding.global) modes.push('全局书');
+    if (binding.characters.length) modes.push('角色书');
+    if (binding.chatName) modes.push('聊天书');
+    const characters = binding.characters.map(({ name, main, extra }) =>
+        `${name}（${main && extra ? '主书、附加书' : main ? '主书' : '附加书'}）`);
+    return {
+        modes: modes.join('、') || '未绑定',
+        characters: characters.length ? `绑定角色（${characters.length}）：${characters.join('、')}` : '',
+        chat: binding.chatName ? `当前聊天：${binding.chatName}` : '',
+    };
+}
+
+function refreshBindingStatus() {
+    if (!root) return;
+    if (adapter.getBindings) state.bindings = adapter.getBindings();
+    renderTop();
+    renderShelf();
+    if (state.reader.open) renderReaderHead();
 }
 
 function coverOf(name) {
@@ -907,6 +956,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const previous = state.selected;
     const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
+    if (adapter.getBindings) state.bindings = adapter.getBindings();
     ensureColors();
 
     const rename = state.pendingRename;
@@ -993,11 +1043,18 @@ function renderTop() {
     if (!refs.bookname) return;
     const name = state.selected;
     refs.bookname.textContent = name || '还没有世界书';
-    const enabled = name ? isEnabled(name) : false;
-    refs.status.classList.toggle('on', Boolean(name) && enabled);
-    refs.status.classList.toggle('off', !name || !enabled);
-    refs.status.disabled = !name;
-    refs.statusText.textContent = !name ? '未选择' : enabled ? '全局世界书已启用' : '全局世界书未启用';
+    const binding = bindingsFor(name);
+    const setStatus = (button, on, label, detail) => {
+        button.classList.toggle('on', on);
+        button.classList.toggle('off', !on);
+        button.setAttribute('aria-label', `${label}：${detail}`);
+        button.title = `${label}：${detail}`;
+    };
+    setStatus(refs.statusGlobal, binding.global, '全局书', name ? (binding.global ? '已开启，点击关闭' : '未开启，点击开启') : '未选择世界书');
+    refs.statusGlobal.setAttribute('aria-pressed', String(binding.global));
+    refs.statusGlobal.disabled = !name;
+    setStatus(refs.statusCharacter, binding.currentCharacter, '角色书', name ? (binding.currentCharacter ? '已绑定当前聊天角色' : '当前聊天无此角色书绑定') : '未选择世界书');
+    setStatus(refs.statusChat, Boolean(binding.chatName), '聊天书', name ? (binding.chatName ? `已绑定当前聊天：${binding.chatName}` : '当前聊天无此聊天书绑定') : '未选择世界书');
 }
 
 function renderToolbar() {
@@ -1093,11 +1150,11 @@ function spineBookHtml(book, slice) {
     const width = 25 + ((seed >> 3) % 10);
     const palette = paletteOf(book.name, slice);
     const active = state.selected === book.name ? 'is-active' : '';
-    const dot = book.enabled ? 'on' : 'off';
+    const dot = usageIsOn(bindingsFor(book.name)) ? 'on' : 'off';
     return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
         style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}">
-        <span class="wbv-spine-dot ${dot}"></span>
+        <span class="wbv-spine-dot ${dot}" aria-hidden="true"></span>
         <span class="wbv-spine-title">${esc(book.name)}</span>
     </button>`;
 }
@@ -1106,11 +1163,9 @@ function gridBookHtml(book, slice) {
     const cover = coverOf(book.name);
     const active = state.selected === book.name ? 'is-active' : '';
     const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
-    const dot = book.enabled ? 'on' : 'off';
     const face = bookFaceHtml(bookModelOf(state.bookModel), {
         className: 'wbv-face',
         ...bookCoverOptions(book.name, slice),
-        children: `<span class="wbv-face-dot ${dot}"></span>`,
     });
     return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}" title="${esc(book.name)}">
         ${face}
@@ -1123,7 +1178,8 @@ function detailHtml(slice) {
     if (!name) return '';
 
     const cover = coverOf(name);
-    const enabled = isEnabled(name);
+    const binding = bindingsFor(name);
+    const summary = describeBindings(binding);
     const count = countEntries(state.selectedData);
     const tags = groupsOfBook(name);
     const custom = Object.hasOwn(state.spines, name) || Boolean(customCoverColor(name));
@@ -1134,13 +1190,19 @@ function detailHtml(slice) {
         <div class="wbv-detail-body">
             <div class="wbv-detail-name">${esc(name)}</div>
             <div class="wbv-detail-meta">
-                <span class="wbv-dot ${enabled ? 'on' : 'off'}"></span>
-                <span>${enabled ? '已启用' : '未启用'}</span>
+                <span class="wbv-binding-modes" title="灯亮表示全局开启，或在当前聊天中绑定为角色书／聊天书">
+                    <span class="wbv-dot ${usageIsOn(binding) ? 'on' : 'off'}" aria-hidden="true"></span>
+                    <span>${esc(summary.modes)}</span>
+                </span>
                 <span>·</span>
                 <span>${state.selectedLoading ? '读取中...' : count === null ? '暂无内容' : `${count} 条目`}</span>
                 <span>·</span>
                 <span>${cover ? '有封面' : '无封面'}</span>
             </div>
+            ${summary.characters || summary.chat ? `<div class="wbv-binding-details">
+                ${summary.characters ? `<div>${esc(summary.characters)}</div>` : ''}
+                ${summary.chat ? `<div>${esc(summary.chat)}</div>` : ''}
+            </div>` : ''}
             ${tags.length ? `<div class="wbv-detail-tags">${tags.map((group) => `<span class="wbv-tag">${esc(group)}<button type="button" data-act="untag" data-group="${esc(group)}" title="从分组移除">×</button></span>`).join('')}</div>` : ''}
             <div class="wbv-detail-actions">
                 <button class="wbv-btn" type="button" data-act="cover">设置封面</button>
@@ -1345,7 +1407,7 @@ function renderReaderHead() {
     const name = state.reader.name || state.selected;
     if (!name) return;
     const cover = coverOf(name);
-    const enabled = isEnabled(name);
+    const summary = describeBindings(bindingsFor(name));
     const data = state.reader.data;
     const count = countEntries(data);
 
@@ -1359,12 +1421,15 @@ function renderReaderHead() {
         refs.readerName.title = name;
     }
     if (refs.readerMeta) {
-        const parts = [enabled ? '已启用' : '未启用'];
+        const parts = [summary.modes];
         if (state.reader.loading) parts.push('读取中...');
         else if (count !== null) parts.push(`${count} 条目`);
         if (cover) parts.push('有封面');
         else parts.push('无封面');
         refs.readerMeta.textContent = parts.join(' · ');
+        if (refs.readerName) {
+            refs.readerName.title = [name, ...parts, summary.characters, summary.chat].filter(Boolean).join('\n');
+        }
     }
 }
 
@@ -2043,9 +2108,9 @@ async function handleAction(action, el) {
 async function toggleGlobal() {
     const name = state.selected;
     if (!name) return;
-    const book = state.books.find((item) => item.name === name);
-    const next = !book?.enabled;
-    let result = next;
+    const mountedRoot = root;
+    const next = !bindingsFor(name).global;
+    let result;
     try {
         result = await adapter.setEnabled(name, next) ?? next;
     } catch (error) {
@@ -2053,11 +2118,14 @@ async function toggleGlobal() {
         toast('切换失败，请重试');
         return;
     }
-    if (book) book.enabled = Boolean(result);
-    renderTop();
-    renderShelf();
-    if (state.reader.open) renderReaderHead();
-    toast(result ? `已启用「${name}」` : `已关闭「${name}」`);
+    if (!mountedRoot || root !== mountedRoot) return;
+    if (ui?.preview) {
+        const book = state.books.find((item) => item.name === name);
+        if (book) book.enabled = Boolean(result);
+    }
+    refreshBindingStatus();
+    if (Boolean(result) !== next) return toast('全局书状态未改变，请在原版设置中确认');
+    toast(result ? `已设为全局书「${name}」` : `已取消全局书「${name}」`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2214,6 +2282,7 @@ function exitOriginalMode() {
     scope?.classList.remove('wbv-original');
     document.getElementById('wiTopBlock')?.classList.add('wbv-original-hidden');
     renderToolbar();
+    refreshBindingStatus();
     toast('回到书架模式');
 }
 
@@ -2934,7 +3003,7 @@ function toast(message) {
 /* SillyTavern 适配器                                                  */
 /* ------------------------------------------------------------------ */
 
-function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents }) {
+function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename }) {
     let booksChangedCallback = null;
     let bookUpdatedCallback = null;
     let drawerCallback = null;
@@ -2948,10 +3017,46 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
             .map((option) => option.textContent || '');
     };
 
-    const selectedNames = () => {
-        if (Array.isArray(worldInfo.selected_world_info)) return [...worldInfo.selected_world_info];
-        return [...document.querySelectorAll('#world_info option:checked')].map((option) => option.textContent || '');
-    };
+    // 全局选择、角色绑定和聊天元数据彼此独立，不用界面选中状态推断全局。
+    const globalNames = () => new Set(Array.isArray(worldInfo.selected_world_info) ? worldInfo.selected_world_info : []);
+
+    function getBindings() {
+        const names = worldNames();
+        const globals = globalNames();
+        const context = globalThis.SillyTavern?.getContext?.();
+        const chatId = script.getCurrentChatId?.() ?? context?.chatId;
+        const hasChat = chatId !== undefined && chatId !== null && chatId !== '';
+        const characters = script.characters ?? context?.characters ?? [];
+        const currentId = script.this_chid ?? context?.characterId;
+        // 群聊没有固定的当前角色；不将轮流回复或查看角色卡误认成单聊。
+        const current = hasChat && !context?.groupId ? characters[currentId] : null;
+        const metadata = script.chat_metadata ?? context?.chatMetadata;
+        const chatBook = hasChat ? metadata?.[worldInfo.METADATA_KEY ?? 'world_info'] : null;
+        const known = new Map(names.map((name) => [name, {
+            global: globals.has(name), characters: [], currentCharacter: false,
+            chatName: name === chatBook ? String(chatId) : '',
+        }]));
+        const lore = Array.isArray(worldInfo.world_info?.charLore) ? worldInfo.world_info.charLore : [];
+        const extrasByFile = new Map(lore.filter((item) => item && Array.isArray(item.extraBooks))
+            .map(({ name, extraBooks }) => [name, new Set(extraBooks)]));
+
+        for (const character of characters) {
+            const avatar = character?.avatar;
+            if (!avatar) continue;
+            const file = getCharaFilename?.(null, { manualAvatarKey: avatar }) ?? avatar.replace(/\.[^/.]+$/, '');
+            const main = character.data?.extensions?.world;
+            const extras = extrasByFile.get(file) ?? new Set();
+            const books = new Set(extras);
+            if (main) books.add(main);
+            for (const name of books) {
+                const binding = known.get(name);
+                if (!binding) continue;
+                binding.characters.push({ name: character.name || file, main: name === main, extra: extras.has(name) });
+                if (character === current) binding.currentCharacter = true;
+            }
+        }
+        return known;
+    }
 
     const editorSelect = () => document.getElementById('world_editor_select');
 
@@ -3035,20 +3140,25 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         },
 
         async getBooks() {
-            const names = worldNames();
-            const enabled = new Set(selectedNames());
-            return names.map((name) => ({ name, enabled: enabled.has(name) }));
+            return worldNames().map((name) => ({ name }));
         },
 
+        getBindings,
+
         async setEnabled(name, enabled) {
-            const select = document.getElementById('world_info');
-            if (!select) return enabled;
-            const option = [...select.options].find((item) => item.value !== '' && item.textContent === name);
-            if (!option) return enabled;
-            option.selected = Boolean(enabled);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-            await sleep(80);
-            return selectedNames().includes(name);
+            const target = document.getElementById('world_info');
+            const names = worldNames();
+            const globals = globalNames();
+            if (!target || !Array.isArray(worldInfo.selected_world_info)) return globals.has(name);
+            const options = [...target.options].filter((item) => item.value !== '');
+            const nameOf = (option) => names[Number(option.value)] ?? option.textContent;
+            if (!options.some((option) => nameOf(option) === name)) return globals.has(name);
+            for (const option of options) {
+                const optionName = nameOf(option);
+                option.selected = optionName === name ? Boolean(enabled) : globals.has(optionName);
+            }
+            target.dispatchEvent(new Event('change', { bubbles: true }));
+            return globalNames().has(name);
         },
 
         async openBook(name) {
@@ -3199,7 +3309,35 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
                 observer = new MutationObserver(debounce(() => booksChangedCallback?.(), 120));
                 observer.observe(target, { childList: true, subtree: true });
             }
-            script.eventSource.on(script.event_types.WORLDINFO_SETTINGS_UPDATED, debounce(() => booksChangedCallback?.(), 120));
+        },
+
+        onBindingsChanged(callback) {
+            let timer;
+            const schedule = () => {
+                clearTimeout(timer);
+                // 等原版 change 处理器写完聊天元数据，再读取三个绑定来源。
+                timer = setTimeout(callback, 0);
+            };
+            const onChange = (event) => {
+                if (event.target?.matches?.('#world_info, .chat_world select, .chat_world_info_selector')) schedule();
+            };
+            const types = script.event_types ?? {};
+            const source = script.eventSource;
+            const events = [types.APP_READY, types.CHAT_CHANGED, types.CHAT_RENAMED, types.CHARACTER_EDITED,
+                types.CHARACTER_PAGE_LOADED, types.WORLDINFO_SETTINGS_UPDATED, types.SETTINGS_UPDATED].filter(Boolean);
+            for (const type of events) source?.on?.(type, schedule);
+            document.addEventListener('change', onChange, true);
+            // 原版也可以通过命令建立聊天书，只改变聊天书图标而不触发选择框。
+            const chatIcons = new MutationObserver(schedule);
+            for (const icon of document.querySelectorAll('.chat_lorebook_button')) {
+                chatIcons.observe(icon, { attributes: true, attributeFilter: ['class'] });
+            }
+            return () => {
+                clearTimeout(timer);
+                for (const type of events) source?.removeListener?.(type, schedule);
+                document.removeEventListener('change', onChange, true);
+                chatIcons.disconnect();
+            };
         },
 
         onBookUpdated(callback) {
