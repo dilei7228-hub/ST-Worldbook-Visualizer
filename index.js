@@ -244,7 +244,6 @@ const state = {
     sorting: false,
     sortMode: null,
     sortSource: null,
-    sortTarget: null,
     orderDirty: false,
     page: 0,
     lastSlice: null,
@@ -670,12 +669,11 @@ function shellHtml() {
     <div class="wbv-sort-tools" data-role="sort-tools" hidden>
         <div class="wbv-sort-actions" role="group" aria-label="排序方式">
             <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="swap" aria-pressed="false">书籍对换</button>
-            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="insert" aria-pressed="false">插入书籍</button>
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="after" aria-pressed="false">插入书籍后面</button>
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="before" aria-pressed="false">插入书籍前面</button>
         </div>
         <div id="wbv-sort-hint" role="status" aria-live="polite"></div>
         <div class="wbv-sort-actions" data-role="sort-selection" hidden>
-            <button class="wbv-chip" type="button" data-act="sort-insert" data-position="before" hidden>插到前面</button>
-            <button class="wbv-chip" type="button" data-act="sort-insert" data-position="after" hidden>插到后面</button>
             <button class="wbv-chip" type="button" data-act="sort-clear">取消选择</button>
         </div>
     </div>
@@ -779,7 +777,6 @@ function cacheRefs() {
     refs.sortHint = root.querySelector('#wbv-sort-hint');
     refs.sortModeButtons = refs.sortTools.querySelectorAll('[data-act="sort-mode"]');
     refs.sortSelection = get('sort-selection');
-    refs.sortInsertButtons = refs.sortSelection.querySelectorAll('[data-act="sort-insert"]');
     refs.pageNumber = get('page-number');
     refs.pageCount = get('page-count');
     refs.pagePrev = root.querySelector('[data-act="page-prev"]');
@@ -1472,7 +1469,6 @@ function detailHtml(slice) {
 
 function clearSortSelection() {
     state.sortSource = null;
-    state.sortTarget = null;
 }
 
 function toggleSortMode() {
@@ -1503,36 +1499,31 @@ function renderSortControls(list = currentList()) {
 
     // 翻层不清空选择；如果当前筛选已看不到被选书籍，丢弃失效的选择。
     if (state.sortSource !== null && !list.some((book) => book.name === state.sortSource)) clearSortSelection();
-    if (state.sortTarget !== null && !list.some((book) => book.name === state.sortTarget)) state.sortTarget = null;
-    const { sortMode: mode, sortSource: source, sortTarget: target } = state;
+    const { sortMode: mode, sortSource: source } = state;
     for (const button of refs.sortModeButtons) {
         const active = button.dataset.mode === mode;
         button.classList.toggle('active', active);
         button.setAttribute('aria-pressed', String(active));
     }
     refs.sortSelection.hidden = source === null;
-    for (const button of refs.sortInsertButtons) button.hidden = target === null;
 
     let hint;
     if (!mode) hint = '先选择排序方式。';
     else if (list.length < 2) hint = '当前列表至少需要两本书才能排序。';
     else if (source === null) hint = mode === 'swap' ? '点选第一本书。' : '点选要移动的书。';
     else if (mode === 'swap') hint = `已选「${source}」，再点另一本书进行对换，可翻层选择。`;
-    else if (target === null) hint = `已选「${source}」，再点一本参照书，可翻层选择。`;
-    else hint = `将「${source}」插到「${target}」前面还是后面？`;
+    else hint = `已选「${source}」，再点一本参照书，将其插到参照书${mode === 'before' ? '前面' : '后面'}。可翻层选择。`;
     if (refs.sortHint.textContent !== hint) refs.sortHint.textContent = hint;
 
     for (const book of refs.shelfZone.querySelectorAll('[data-book]')) {
         const isSource = book.dataset.book === source;
-        const isTarget = book.dataset.book === target;
         book.classList.toggle('wbv-sort-source', isSource);
-        book.classList.toggle('wbv-sort-target', isTarget);
-        book.setAttribute('aria-pressed', String(isSource || isTarget));
+        book.setAttribute('aria-pressed', String(isSource));
     }
 }
 
 function setSortMode(mode) {
-    if (!state.sorting || !['swap', 'insert'].includes(mode) || state.sortMode === mode) return;
+    if (!state.sorting || !['swap', 'after', 'before'].includes(mode) || state.sortMode === mode) return;
     state.sortMode = mode;
     clearSortSelection();
     renderSortControls();
@@ -1545,24 +1536,18 @@ function chooseSortBook(name) {
         state.sortSource = name;
     } else if (state.sortSource === name) {
         clearSortSelection();
-    } else if (state.sortMode === 'swap') {
-        applySortOrder(name, 'swap');
-        return;
     } else {
-        state.sortTarget = state.sortTarget === name ? null : name;
+        applySortOrder(name, list);
+        return;
     }
     renderSortControls(list);
-    if (state.sortTarget !== null) refs.sortInsertButtons[0].focus();
 }
 
 // 只重排当前筛选结果占用的槽位，不移动搜索、分组或聊天筛选以外的书。
-function applySortOrder(targetName, position) {
-    if (!state.sorting || state.sortSource === null) return;
-    if (position === 'swap' ? state.sortMode !== 'swap' :
-        state.sortMode !== 'insert' || !['before', 'after'].includes(position)) return;
-
-    const list = currentList().slice();
-    const from = list.findIndex((book) => book.name === state.sortSource);
+function applySortOrder(targetName, visibleBooks) {
+    const { sortMode: position, sortSource: sourceName } = state;
+    const list = visibleBooks.slice();
+    const from = list.findIndex((book) => book.name === sourceName);
     const to = list.findIndex((book) => book.name === targetName);
     if (from < 0 || to < 0 || from === to) return;
 
@@ -1573,7 +1558,7 @@ function applySortOrder(targetName, position) {
         if (index === from) {
             clearSortSelection();
             renderSortControls(list);
-            refs.sortModeButtons[1].focus({ preventScroll: true });
+            [...refs.sortModeButtons].find((button) => button.dataset.mode === position)?.focus({ preventScroll: true });
             toast('书籍已在所选位置，顺序未改变');
             return;
         }
@@ -1585,7 +1570,6 @@ function applySortOrder(targetName, position) {
     state.books = state.books.map((book) => visible.has(book.name) ? list[i++] : book);
     state.bookOrder = state.books.map((book) => book.name);
     state.orderDirty = true;
-    const sourceName = state.sortSource;
     clearSortSelection();
     // 保持在用户刚才浏览的层；边界插入可能让书落到紧邻的一层。
     renderShelf();
@@ -1593,7 +1577,7 @@ function applySortOrder(targetName, position) {
     const focusBook = booksOnPage.find((book) => book.dataset.book === sourceName)
         ?? booksOnPage.find((book) => book.dataset.book === targetName);
     (focusBook ?? refs.sortButton).focus({ preventScroll: true });
-    toast(position === 'swap' ? '已对换两本书' : '已插入书籍');
+    toast(position === 'swap' ? '已对换两本书' : `已插到参照书${position === 'before' ? '前面' : '后面'}`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2283,9 +2267,6 @@ async function handleAction(action, el) {
             clearSortSelection();
             renderSortControls();
             [...refs.sortModeButtons].find((button) => button.dataset.mode === state.sortMode)?.focus({ preventScroll: true });
-            return;
-        case 'sort-insert':
-            if (state.sortTarget !== null) applySortOrder(state.sortTarget, el.dataset.position);
             return;
         case 'book-model':
             chooseBookModel();
