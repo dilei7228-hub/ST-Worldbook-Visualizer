@@ -193,23 +193,41 @@
     text-overflow: ellipsis;
 }
 
+#wbv-root .wbv-status-row {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 4px;
+    max-width: 100%;
+}
+
 #wbv-root .wbv-status {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    gap: 4px;
     height: 22px;
-    padding: 0 9px 0 7px;
+    padding: 0 6px;
     border-radius: 999px;
     font-size: 11px;
-    letter-spacing: 0.04em;
+    line-height: 1;
+    white-space: nowrap;
     color: var(--wbv-ink-2);
     background: var(--wbv-s2);
     border: 1px solid var(--wbv-h2);
     transition: background 0.18s ease;
 }
 
-#wbv-root .wbv-status:hover {
+#wbv-root .wbv-status:not(.wbv-status-readonly):not(:disabled):hover {
     background: var(--wbv-s4);
+}
+
+#wbv-root .wbv-status-readonly {
+    cursor: default;
+}
+
+#wbv-root .wbv-status .wbv-dot {
+    width: 6px;
+    height: 6px;
 }
 
 #wbv-root .wbv-dot {
@@ -782,26 +800,6 @@
     mix-blend-mode: multiply;
 }
 
-#wbv-root .wbv-face-dot {
-    position: absolute;
-    right: 6px;
-    top: 6px;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--wbv-ink-4);
-    box-shadow: 0 0 0 3px var(--wbv-gl3);
-    z-index: 3;
-}
-
-#wbv-root .wbv-face-dot.on {
-    background: var(--wbv-accent);
-}
-
-#wbv-root .wbv-face-dot.off {
-    background: var(--wbv-ink-4);
-}
-
 #wbv-root .wbv-book-label {
     display: block;
     width: 100%;
@@ -869,6 +867,22 @@
     margin-top: 3px;
     font-size: 10.5px;
     color: var(--wbv-ink-3);
+}
+
+#wbv-root .wbv-binding-modes {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#wbv-root .wbv-binding-details {
+    display: grid;
+    gap: 2px;
+    margin-top: 4px;
+    color: var(--wbv-ink-3);
+    font-size: 10.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
 }
 
 #wbv-root .wbv-detail-tags {
