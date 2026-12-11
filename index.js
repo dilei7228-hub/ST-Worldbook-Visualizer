@@ -230,6 +230,7 @@ const state = {
     books: [],
     bindings: new Map(),
     hasChat: false,
+    hasCharacter: false,
     chatOnly: false,
     globalOnly: false,
     selected: null,
@@ -488,6 +489,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     adapter = nextAdapter;
     state.bindings = new Map();
     state.hasChat = false;
+    state.hasCharacter = false;
     state.chatOnly = false;
     state.globalOnly = false;
     state.activeGroup = null;
@@ -645,10 +647,10 @@ function shellHtml() {
                 <button class="wbv-status off" type="button" data-act="toggle-global" data-role="status-global" aria-pressed="false">
                     <span class="wbv-dot" aria-hidden="true"></span><span>全局书</span>
                 </button>
-                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-character" aria-disabled="true">
+                <button class="wbv-status off" type="button" data-act="toggle-character" data-role="status-character" aria-pressed="false" disabled>
                     <span class="wbv-dot" aria-hidden="true"></span><span>角色书</span>
                 </button>
-                <button class="wbv-status off wbv-status-readonly" type="button" data-role="status-chat" aria-disabled="true">
+                <button class="wbv-status off" type="button" data-act="toggle-chat" data-role="status-chat" aria-pressed="false" disabled>
                     <span class="wbv-dot" aria-hidden="true"></span><span>聊天书</span>
                 </button>
             </div>
@@ -1060,6 +1062,7 @@ function describeBindings(binding) {
 function readBindingState() {
     if (adapter.getBindings) state.bindings = adapter.getBindings();
     state.hasChat = Boolean(adapter.hasCurrentChat?.());
+    state.hasCharacter = Boolean(adapter.hasCurrentCharacter?.());
     if (state.chatOnly && !state.hasChat) {
         state.chatOnly = false;
         state.page = 0;
@@ -1359,8 +1362,20 @@ function renderTop() {
     setStatus(refs.statusGlobal, binding.global, '全局书', name ? (binding.global ? '已开启，点击关闭' : '未开启，点击开启') : '未选择世界书');
     refs.statusGlobal.setAttribute('aria-pressed', String(binding.global));
     refs.statusGlobal.disabled = !name;
-    setStatus(refs.statusCharacter, binding.currentCharacter, '角色书', name ? (binding.currentCharacter ? '已绑定当前聊天角色' : '当前聊天无此角色书绑定') : '未选择世界书');
-    setStatus(refs.statusChat, Boolean(binding.chatName), '聊天书', name ? (binding.chatName ? `已绑定当前聊天：${binding.chatName}` : '当前聊天无此聊天书绑定') : '未选择世界书');
+    const charReady = Boolean(name) && state.hasCharacter;
+    setStatus(refs.statusCharacter, binding.currentCharacter, '角色书', !name ? '未选择世界书'
+        : !state.hasCharacter ? '请先打开一个角色聊天窗口'
+        : binding.currentCharacter ? '已绑定当前窗口的角色，点击取消绑定'
+        : '未绑定，点击绑定到当前窗口的角色');
+    refs.statusCharacter.setAttribute('aria-pressed', String(binding.currentCharacter));
+    refs.statusCharacter.disabled = !charReady;
+    const chatReady = Boolean(name) && state.hasChat;
+    setStatus(refs.statusChat, Boolean(binding.chatName), '聊天书', !name ? '未选择世界书'
+        : !state.hasChat ? '请先打开一个聊天窗口'
+        : binding.chatName ? `已绑定当前聊天：${binding.chatName}，点击取消绑定`
+        : '未绑定，点击绑定到当前聊天窗口');
+    refs.statusChat.setAttribute('aria-pressed', String(Boolean(binding.chatName)));
+    refs.statusChat.disabled = !chatReady;
 }
 
 function renderToolbar() {
@@ -2347,6 +2362,12 @@ async function handleAction(action, el) {
         case 'toggle-global':
             await toggleGlobal();
             return;
+        case 'toggle-character':
+            await toggleCharacterBook();
+            return;
+        case 'toggle-chat':
+            await toggleChatBook();
+            return;
         case 'prev': {
             const list = currentList();
             if (!list.length) return;
@@ -2586,6 +2607,46 @@ async function toggleGlobal() {
     refreshBindingStatus();
     if (Boolean(result) !== next) return toast('全局书状态未改变，请在原版设置中确认');
     toast(result ? `已设为全局书「${name}」` : `已取消全局书「${name}」`);
+}
+
+async function toggleCharacterBook() {
+    const name = state.selected;
+    if (!name || !state.hasCharacter) return;
+    const mountedRoot = root;
+    const next = !bindingsFor(name).currentCharacter;
+    let result;
+    try {
+        result = await adapter.setCharacterBook?.(name, next);
+    } catch (error) {
+        console.error('[WBV] 切换角色书失败', error);
+        toast(error?.message || '切换失败，请重试');
+        return;
+    }
+    if (!mountedRoot || root !== mountedRoot) return;
+    if (result == null) return toast('当前宿主不支持角色书绑定');
+    refreshBindingStatus();
+    if (Boolean(result) !== next) return toast('角色书状态未改变，请在原版设置中确认');
+    toast(next ? `已把「${name}」绑定为当前窗口角色的角色书` : `已取消「${name}」和当前窗口角色的角色书绑定`);
+}
+
+async function toggleChatBook() {
+    const name = state.selected;
+    if (!name || !state.hasChat) return;
+    const mountedRoot = root;
+    const next = !Boolean(bindingsFor(name).chatName);
+    let result;
+    try {
+        result = await adapter.setChatBook?.(name, next);
+    } catch (error) {
+        console.error('[WBV] 切换聊天书失败', error);
+        toast(error?.message || '切换失败，请重试');
+        return;
+    }
+    if (!mountedRoot || root !== mountedRoot) return;
+    if (result == null) return toast('当前宿主不支持聊天书绑定');
+    refreshBindingStatus();
+    if (Boolean(result) !== next) return toast('聊天书状态未改变，请在原版设置中确认');
+    toast(next ? `已把「${name}」绑定为当前窗口的聊天书` : `已取消「${name}」的聊天书绑定`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4026,6 +4087,79 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         return known;
     }
 
+    // 直写 charLore 的兜底，逻辑与原版 updateAuxBooks 保持一致。
+    function writeCharLore(file, books) {
+        if (!worldInfo.world_info) return;
+        const charLore = worldInfo.world_info.charLore ?? [];
+        const index = charLore.findIndex((item) => item?.name === file);
+        if (!books.length) {
+            if (index !== -1) charLore.splice(index, 1);
+        } else if (index === -1) {
+            charLore.push({ name: file, extraBooks: books });
+        } else {
+            charLore[index] = { ...charLore[index], extraBooks: books };
+        }
+        Object.assign(worldInfo.world_info, { charLore });
+        script.saveSettingsDebounced?.();
+    }
+
+    // 角色书：主绑定槽位空着就走原版的主角色书，否则追加为附加绑定，避免覆盖已有主绑定。
+    async function setCharacterBook(name, enabled) {
+        const { current } = getChatContext();
+        if (!current?.avatar) return null;
+        if (script.menu_type === 'create') throw new Error('请先关闭角色创建面板，再绑定角色书');
+        const file = characterFile(current.avatar);
+        const primary = current.data?.extensions?.world || '';
+        const extras = new Set((Array.isArray(worldInfo.world_info?.charLore) ? worldInfo.world_info.charLore : [])
+            .find((item) => item?.name === file)?.extraBooks ?? []);
+        const bound = primary === name || extras.has(name);
+        if (enabled === bound) return bound;
+
+        if (enabled) {
+            if (!primary && typeof worldInfo.charUpdatePrimaryWorld === 'function') {
+                await worldInfo.charUpdatePrimaryWorld(name);
+            } else if (typeof worldInfo.charUpdateAddAuxWorld === 'function') {
+                await worldInfo.charUpdateAddAuxWorld(current.avatar, name);
+            } else {
+                return null;
+            }
+        } else {
+            if (primary === name) {
+                if (typeof worldInfo.charUpdatePrimaryWorld !== 'function') return null;
+                await worldInfo.charUpdatePrimaryWorld('');
+            }
+            if (extras.has(name)) {
+                const nextBooks = [...extras].filter((book) => book !== name);
+                if (typeof worldInfo.charSetAuxWorlds === 'function') worldInfo.charSetAuxWorlds(file, nextBooks);
+                else writeCharLore(file, nextBooks);
+            }
+        }
+        // 以重新读取的绑定结果为准，防止界面和原版状态不一致。
+        return Boolean(getBindings().get(name)?.currentCharacter);
+    }
+
+    // 聊天书：写入当前聊天的元数据并落盘，同时同步原版聊天书按钮的点亮状态。
+    async function setChatBook(name, enabled) {
+        const context = globalThis.SillyTavern?.getContext?.();
+        const chatId = getChatId(context);
+        if (!isOpenChat(chatId)) return null;
+        const metadata = script.chat_metadata ?? context?.chatMetadata;
+        const key = worldInfo.METADATA_KEY ?? 'world_info';
+        const save = script.saveMetadata ?? script.saveChatConditional;
+        if (!metadata || typeof metadata !== 'object' || typeof save !== 'function') return null;
+        const bound = metadata[key] === name;
+        if (enabled === bound) return bound;
+        if (enabled) metadata[key] = name;
+        else delete metadata[key];
+        try {
+            await save();
+        } catch (error) {
+            console.warn('[WBV] 保存聊天书绑定失败', error);
+        }
+        globalThis.jQuery?.('.chat_lorebook_button').toggleClass('world_set', Boolean(metadata[key]));
+        return metadata[key] === name;
+    }
+
     const editorSelect = () => document.getElementById('world_editor_select');
 
     async function openBook(name) {
@@ -4202,6 +4336,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         getCharacterSearch,
         loadCharacterChatBooks,
         hasCurrentChat: () => isOpenChat(getChatId()),
+        hasCurrentCharacter: () => Boolean(getChatContext().current),
+        setCharacterBook,
+        setChatBook,
 
         async setEnabled(name, enabled) {
             const target = document.getElementById('world_info');

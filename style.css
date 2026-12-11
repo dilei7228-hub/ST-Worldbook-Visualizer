@@ -221,6 +221,11 @@
     background: var(--wbv-s4);
 }
 
+#wbv-root .wbv-status:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
 #wbv-root .wbv-status-readonly {
     cursor: default;
 }
