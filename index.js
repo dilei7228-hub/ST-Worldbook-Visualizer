@@ -491,6 +491,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.chatOnly = false;
     state.globalOnly = false;
     state.activeGroup = null;
+    state.showGroups = false;
     state.query = '';
     state.page = 0;
     state.reader.open = false;
@@ -672,7 +673,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版</button>
         <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
-        <button class="wbv-chip" type="button" data-act="view-groups">查看分组</button>
+        <button class="wbv-chip" type="button" data-act="view-groups" aria-controls="wbv-group-strip" aria-expanded="false">查看分组</button>
         <button class="wbv-chip wbv-chat-filter" type="button" data-act="chat-books" data-role="chat-filter" aria-pressed="false" title="请先打开一个聊天" disabled>本窗口世界书</button>
         <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
     </div>
@@ -688,7 +689,7 @@ function shellHtml() {
         </div>
     </div>
 
-    <div class="wbv-group-strip" data-role="group-strip" role="group" aria-label="世界书筛选"></div>
+    <div class="wbv-group-strip" id="wbv-group-strip" data-role="group-strip" role="group" aria-label="世界书筛选"></div>
 
     <div class="wbv-shelf-head">
         <span class="wbv-shelf-label" data-role="shelf-label" aria-live="polite">书架</span>
@@ -978,7 +979,6 @@ function saveEntryGroups(name, groups, members) {
 function saveBookGroups(next) {
     if (!writeJson(KEYS.groups, next)) return false;
     state.groups = next;
-    state.showGroups = true;
     if (state.activeGroup && !Object.hasOwn(next, state.activeGroup)) {
         state.activeGroup = null;
         state.page = 0;
@@ -1381,8 +1381,14 @@ function renderToolbar() {
 
 function renderGroups() {
     if (!refs.groupStrip) return;
-    refs.groupStrip.classList.add('show');
-    const names = state.showGroups || state.activeGroup ? Object.keys(state.groups) : [];
+    refs.groupStrip.classList.toggle('show', state.showGroups);
+    root.querySelector('[data-act="view-groups"]')?.setAttribute('aria-expanded', String(state.showGroups));
+    if (!state.showGroups) {
+        refs.groupStrip.innerHTML = '';
+        return;
+    }
+
+    const names = Object.keys(state.groups);
     const all = !state.activeGroup && !state.globalOnly;
     const totalGlobals = state.books.filter(({ name }) => bindingsFor(name).global).length;
     const chips = [
@@ -1395,7 +1401,7 @@ function renderGroups() {
         }),
     ];
 
-    if (state.showGroups && !names.length) {
+    if (!names.length) {
         chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，点「管理分组」添加</span>');
     }
 
@@ -2421,9 +2427,12 @@ async function handleAction(action, el) {
         case 'view-groups':
             clearSortSelection();
             state.showGroups = !state.showGroups;
-            if (!state.showGroups) state.activeGroup = null;
-            renderGroups();
-            renderShelf();
+            if (!state.showGroups && (state.globalOnly || state.activeGroup)) {
+                setGlobalFilter(false);
+            } else {
+                renderGroups();
+                renderShelf();
+            }
             return;
         case 'chat-books':
             refreshBindingStatus({ toggleChatFilter: true });
