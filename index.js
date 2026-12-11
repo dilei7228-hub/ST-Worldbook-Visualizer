@@ -1,11 +1,9 @@
 /**
- * Worldbook Visual - SillyTavern 世界书可视化书架
- * 适配 SillyTavern 1.19.1，移动端优先。
- *
- * 安装：把本文件夹放到
- *   SillyTavern/public/scripts/extensions/third-party/worldbook-visual/
- * 然后在扩展面板启用「可视化世界书架」。
+ * Worldbook Visual - SillyTavern / TauriTavern 世界书可视化书架
+ * 通过宿主的第三方扩展管理安装，在扩展面板启用「可视化世界书架」。
  */
+
+import { loadTavernHost } from './tavern-host.js';
 
 /* ------------------------------------------------------------------ */
 /* 主题配色                                                            */
@@ -233,6 +231,7 @@ const state = {
     bindings: new Map(),
     hasChat: false,
     chatOnly: false,
+    globalOnly: false,
     selected: null,
     selectedData: null,
     selectedLoading: false,
@@ -279,6 +278,8 @@ let root = null;
 let scope = null;
 let ui = null;
 let stopBindingWatch = null;
+let initInFlight = null;
+let lifecycle = 0;
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                */
@@ -404,8 +405,19 @@ function pastelize(rgb) {
 /* ------------------------------------------------------------------ */
 
 export async function init() {
+    if (initInFlight) return initInFlight;
     if (root) return;
+    const generation = ++lifecycle;
+    const pending = start(generation);
+    initInFlight = pending;
+    try {
+        await pending;
+    } finally {
+        if (initInFlight === pending) initInFlight = null;
+    }
+}
 
+async function start(generation) {
     if (globalThis.__WBV_PREVIEW__) {
         const preview = globalThis.__WBV_PREVIEW__;
         await mount({
@@ -419,13 +431,9 @@ export async function init() {
     }
 
     try {
-        const script = await import('../../../../script.js');
-        const worldInfo = await import('../../../../scripts/world-info.js');
-        const { getTokenCountAsync } = await import('../../../../scripts/tokenizers.js');
-        const { Popup, POPUP_RESULT } = await import('../../../../scripts/popup.js');
-        const { translate } = await import('../../../../scripts/i18n.js');
-        const { getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename } = await import('../../../../scripts/utils.js');
-        const stAdapter = createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync });
+        const tavern = await loadTavernHost();
+        if (generation !== lifecycle) return;
+        const tavernAdapter = createTavernAdapter(tavern);
 
         const host = document.getElementById('wi-holder');
         const worldInfoScope = document.getElementById('WorldInfo');
@@ -434,36 +442,27 @@ export async function init() {
             return;
         }
 
-        await stAdapter.init();
-        await mount({
-            host,
-            scope: worldInfoScope,
-            insertBefore: document.getElementById('wiTopBlock'),
-            adapter: stAdapter,
-            preview: false,
-            script,
-            worldInfo,
-        });
+        await tavernAdapter.init();
+        if (generation !== lifecycle) return;
+        const insertBefore = document.getElementById('wiTopBlock');
+        insertBefore?.classList.add('wbv-original-hidden');
+        await mount({ host, scope: worldInfoScope, insertBefore, adapter: tavernAdapter, preview: false });
     } catch (error) {
+        if (generation !== lifecycle) return;
         console.error('[WBV] 初始化失败', error);
-        stopBindingWatch?.();
-        stopBindingWatch = null;
-        releaseDrawerLock?.();
-        releaseDrawerLock = null;
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-        scope?.classList.remove('wbv-active');
-        scope?.classList.remove('wbv-reading');
-        root?.remove();
-        root = null;
-        scope = null;
-        ui = null;
+        onDisable();
     }
 }
 
 export function onDisable() {
+    ++lifecycle;
+    initInFlight = null;
+    cancelChatBookSearch();
+    const oldAdapter = adapter;
     try {
         stopBindingWatch?.();
         stopBindingWatch = null;
+        oldAdapter?.dispose?.();
         dismissPanelDialog?.();
         releaseDrawerLock?.();
         releaseDrawerLock = null;
@@ -485,13 +484,19 @@ export function onDisable() {
     ui = null;
 }
 
-async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview, script, worldInfo }) {
+async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview }) {
     adapter = nextAdapter;
     state.bindings = new Map();
     state.hasChat = false;
     state.chatOnly = false;
+    state.globalOnly = false;
+    state.activeGroup = null;
+    state.query = '';
+    state.page = 0;
+    state.reader.open = false;
+    state.originalSettings = false;
     scope = scopeElement;
-    ui = { preview, script, worldInfo };
+    ui = { preview };
     scope?.classList.add('wbv-active');
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
@@ -525,6 +530,10 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         host.appendChild(root);
     }
 
+    const mountedRoot = root;
+    const ifMounted = (callback) => (...args) => {
+        if (root === mountedRoot) return callback(...args);
+    };
     cacheRefs();
     wireEvents();
     if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
@@ -537,9 +546,9 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
     }
 
-    adapter.onBooksChanged?.(debounce(() => refreshBooks(), 160));
-    stopBindingWatch = adapter.onBindingsChanged?.(refreshBindingStatus) ?? null;
-    adapter.onBookUpdated?.((name, data) => {
+    adapter.onBooksChanged?.(debounce(ifMounted(() => refreshBooks()), 160));
+    stopBindingWatch = adapter.onBindingsChanged?.(ifMounted(refreshBindingStatus)) ?? null;
+    adapter.onBookUpdated?.(ifMounted((name, data) => {
         if (!name) {
             refreshBooks();
             return;
@@ -556,18 +565,19 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
             renderReaderHead();
         }
         renderShelf();
-    });
-    adapter.onDrawerOpen?.(() => refreshBooks());
+    }));
+    adapter.onDrawerOpen?.(ifMounted(() => refreshBooks()));
     // 主题换了 -> 重新推导书脊配色并重绘
-    adapter.onThemeChanged?.(() => {
+    adapter.onThemeChanged?.(ifMounted(() => {
         paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
         applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
-    });
+    }));
 
     applyAccent();
     await refreshBooks({ loadSelected: true });
+    if (root !== mountedRoot) return;
     renderGroups();
     renderToolbar();
     renderReader();
@@ -650,7 +660,7 @@ function shellHtml() {
             \x3ccircle cx="11" cy="11" r="6.5" stroke="currentColor" stroke-width="1.6"/\x3e
             \x3cpath d="M16 16l4 4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/\x3e
         \x3c/svg\x3e
-        <input type="search" data-role="shelf-search" placeholder="搜索世界书，快速跳转" autocomplete="off">
+        <input type="search" data-role="shelf-search" placeholder="搜索世界书或角色名" aria-label="搜索世界书或角色名" autocomplete="off">
         <button class="wbv-search-clear" type="button" data-act="clear-search" aria-label="清空搜索">×</button>
     </div>
 
@@ -678,10 +688,10 @@ function shellHtml() {
         </div>
     </div>
 
-    <div class="wbv-group-strip" data-role="group-strip"></div>
+    <div class="wbv-group-strip" data-role="group-strip" role="group" aria-label="世界书筛选"></div>
 
     <div class="wbv-shelf-head">
-        <span class="wbv-shelf-label" data-role="shelf-label">书架</span>
+        <span class="wbv-shelf-label" data-role="shelf-label" aria-live="polite">书架</span>
         <div class="wbv-pager" role="group" aria-label="书架翻层">
             <button class="wbv-page-arrow" type="button" data-act="page-prev" aria-label="上一层" disabled>‹</button>
             <span class="wbv-page-prefix" data-role="page-prefix" aria-hidden="true">第</span>
@@ -1011,6 +1021,7 @@ function renameVisuals(oldName, newName) {
 
 function bindingsFor(name) {
     return state.bindings.get(name) ?? {
+        name,
         // 兼容旧版预览适配器。正式环境只读取原版的独立绑定字段。
         global: Boolean(ui?.preview && state.books.find((book) => book.name === name)?.enabled),
         characters: [],
@@ -1027,8 +1038,13 @@ function describeBindings(binding) {
     const modes = [];
     if (binding.global) modes.push('全局书');
     if (binding.characters.some((character) => character.roleBook)) modes.push('角色书');
-    if (binding.chatName) modes.push('聊天书');
-    const characters = binding.characters.map(({ name, roleBook, chatBook }) => {
+    const linked = new Map(binding.characters.map((entry) => [entry.avatar ?? entry.name, { ...entry }]));
+    for (const [avatar, character] of chatBookSearch?.books?.get(binding.name) ?? []) {
+        if (linked.has(avatar)) linked.get(avatar).chatBook = true;
+        else linked.set(avatar, { name: character.name, chatBook: true });
+    }
+    if (binding.chatName || [...linked.values()].some((character) => character.chatBook)) modes.push('聊天书');
+    const characters = [...linked.values()].map(({ name, roleBook, chatBook }) => {
         const types = [];
         if (roleBook) types.push('角色书');
         if (chatBook) types.push('聊天书');
@@ -1050,7 +1066,7 @@ function readBindingState() {
     }
 }
 
-function refreshBindingStatus({ toggleChatFilter = false } = {}) {
+function refreshBindingStatus({ toggleChatFilter = false, refreshHistory = false } = {}) {
     if (!root) return;
     const wasChatOnly = state.chatOnly;
     readBindingState();
@@ -1058,13 +1074,12 @@ function refreshBindingStatus({ toggleChatFilter = false } = {}) {
         state.chatOnly = !state.chatOnly;
         state.page = 0;
     }
+    queueChatBookSearch(refreshHistory);
     if (wasChatOnly !== state.chatOnly) clearSortSelection();
-    const selectionChanged = (wasChatOnly || state.chatOnly) && reconcileChatSelection();
     renderToolbar();
-    renderTop();
-    renderShelf();
+    renderGroups();
+    renderShelfSelection();
     if (state.reader.open) renderReaderHead();
-    if (selectionChanged && state.selected) void loadSelectedData().then(renderShelf);
 }
 
 function coverOf(name) {
@@ -1075,15 +1090,68 @@ function groupsOfBook(name) {
     return Object.keys(state.groups).filter((group) => (state.groups[group] || []).includes(name));
 }
 
+function bookIsInScope(name) {
+    const binding = bindingsFor(name);
+    return (!state.globalOnly || binding.global) && (!state.chatOnly || usageIsOn(binding));
+}
+
 function booksInScope() {
-    return state.chatOnly ? state.books.filter((book) => usageIsOn(bindingsFor(book.name))) : state.books;
+    return state.globalOnly || state.chatOnly ? state.books.filter((book) => bookIsInScope(book.name)) : state.books;
+}
+
+const searchKey = (value) => String(value ?? '').trim().toLowerCase();
+let chatBookSearch = null;
+
+function cancelChatBookSearch() {
+    if (!chatBookSearch) return;
+    clearTimeout(chatBookSearch.timer);
+    chatBookSearch.controller.abort();
+    chatBookSearch = null;
+}
+
+function queueChatBookSearch(force = false) {
+    const query = searchKey(state.query);
+    const request = query ? adapter.getCharacterSearch?.(query) : null;
+    if (!request?.targets?.length || !adapter.loadCharacterChatBooks) {
+        cancelChatBookSearch();
+        return;
+    }
+    const key = JSON.stringify([request.currentAvatar, request.currentChat,
+        request.targets.map(({ avatar, name }) => [avatar, name])]);
+    if (!force && chatBookSearch?.key === key) return;
+    cancelChatBookSearch();
+
+    const currentAdapter = adapter;
+    const controller = new AbortController();
+    const pending = { key, controller, loading: true, failed: false, books: new Map(), timer: null };
+    chatBookSearch = pending;
+    pending.timer = setTimeout(async () => {
+        try {
+            const result = await currentAdapter.loadCharacterChatBooks(request.targets, { ...request, signal: controller.signal });
+            if (chatBookSearch !== pending) return;
+            pending.books = result.books;
+            pending.failed = result.failed;
+        } catch (error) {
+            if (chatBookSearch !== pending || controller.signal.aborted) return;
+            pending.failed = true;
+            console.warn('[WBV] 读取历史聊天书失败', error);
+        } finally {
+            if (root && chatBookSearch === pending) {
+                pending.loading = false;
+                renderShelfSelection();
+                if (state.reader.open) renderReaderHead();
+            }
+        }
+    }, 230);
 }
 
 function currentList() {
     const books = booksInScope();
-    const query = state.query.trim().toLowerCase();
+    const query = searchKey(state.query);
     if (query) {
-        return books.filter((book) => book.name.toLowerCase().includes(query));
+        return books.filter(({ name }) => searchKey(name).includes(query)
+            || bindingsFor(name).characters.some((character) => searchKey(character.name).includes(query))
+            || chatBookSearch?.books.has(name));
     }
     if (state.activeGroup) {
         return books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
@@ -1091,9 +1159,9 @@ function currentList() {
     return books;
 }
 
-// 筛选后不能继续在顶部和详情中操作已被排除的世界书。
-function reconcileChatSelection() {
-    if (state.selected && (!state.chatOnly || usageIsOn(bindingsFor(state.selected)))) return false;
+// 与筛选结果隔离，避免顶部继续操作已经被全局／本窗口筛选排除的书。
+function reconcileScopedSelection() {
+    if (state.selected && bookIsInScope(state.selected)) return false;
     const name = (currentList()[0] ?? booksInScope()[0])?.name ?? null;
     if (name === state.selected) return false;
     state.selected = name;
@@ -1101,6 +1169,22 @@ function reconcileChatSelection() {
     state.selectedLoading = false;
     state.gridOpenedBook = null;
     return true;
+}
+
+function renderShelfSelection() {
+    const changed = reconcileScopedSelection();
+    renderTop();
+    renderShelf();
+    if (changed && state.selected) void loadSelectedData().then(renderShelf);
+}
+
+function setGlobalFilter(enabled) {
+    clearSortSelection();
+    state.globalOnly = enabled;
+    state.activeGroup = null;
+    state.page = 0;
+    renderGroups();
+    renderShelfSelection();
 }
 
 function pageSize() {
@@ -1158,6 +1242,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
     readBindingState();
+    queueChatBookSearch();
     ensureColors();
 
     const rename = state.pendingRename;
@@ -1185,6 +1270,8 @@ async function refreshBooks({ loadSelected = false } = {}) {
 
     if (!state.selected || !books.some((book) => book.name === state.selected)) {
         state.selected = state.books[clamp(previousIndex, 0, books.length - 1)]?.name || null;
+        state.selectedData = null;
+        state.selectedLoading = false;
     }
 
     if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
@@ -1193,7 +1280,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
         state.activeGroup = null;
     }
 
-    if (state.chatOnly) reconcileChatSelection();
+    if (state.chatOnly || state.globalOnly) reconcileScopedSelection();
     const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
     if (shouldLoad) {
         await loadSelectedData();
@@ -1235,7 +1322,7 @@ async function loadSelectedData() {
 }
 
 async function selectBook(name, { keepReader = false } = {}) {
-    if (!name || (state.chatOnly && !usageIsOn(bindingsFor(name)))) return;
+    if (!name || !bookIsInScope(name)) return;
     const changed = state.selected !== name;
     state.selected = name;
     if (state.mode === 'grid') state.gridOpenedBook = name;
@@ -1261,7 +1348,7 @@ async function selectBook(name, { keepReader = false } = {}) {
 function renderTop() {
     if (!refs.bookname) return;
     const name = state.selected;
-    refs.bookname.textContent = name || '还没有世界书';
+    refs.bookname.textContent = name || (state.books.length ? '未选择世界书' : '还没有世界书');
     const binding = bindingsFor(name);
     const setStatus = (button, on, label, detail) => {
         button.classList.toggle('on', on);
@@ -1294,27 +1381,32 @@ function renderToolbar() {
 
 function renderGroups() {
     if (!refs.groupStrip) return;
-    const names = Object.keys(state.groups);
-    const visible = state.showGroups || Boolean(state.activeGroup);
-    refs.groupStrip.classList.toggle('show', visible);
-    if (!visible) {
-        refs.groupStrip.innerHTML = '';
-        return;
-    }
-
+    refs.groupStrip.classList.add('show');
+    const names = state.showGroups || state.activeGroup ? Object.keys(state.groups) : [];
+    const all = !state.activeGroup && !state.globalOnly;
+    const totalGlobals = state.books.filter(({ name }) => bindingsFor(name).global).length;
     const chips = [
-        `<button class="wbv-group-chip ${state.activeGroup ? '' : 'active'}" type="button" data-act="filter-group" data-group="">全部 <small>${state.books.length}</small></button>`,
+        `<button class="wbv-group-chip ${all ? 'active' : ''}" type="button" data-act="filter-group" data-group="" aria-pressed="${all}">全部 <small>${state.books.length}</small></button>`,
+        `<button class="wbv-group-chip ${state.globalOnly ? 'active' : ''}" type="button" data-act="filter-globals" aria-pressed="${state.globalOnly}">全局书 <small>${totalGlobals}</small></button>`,
         ...names.map((group) => {
             const count = (state.groups[group] || []).length;
-            return `<button class="wbv-group-chip ${state.activeGroup === group ? 'active' : ''}" type="button" data-act="filter-group" data-group="${esc(group)}">${esc(group)} <small>${count}</small></button>`;
+            const active = state.activeGroup === group;
+            return `<button class="wbv-group-chip ${active ? 'active' : ''}" type="button" data-act="filter-group" data-group="${esc(group)}" aria-pressed="${active}">${esc(group)} <small>${count}</small></button>`;
         }),
     ];
 
-    if (!names.length) {
+    if (state.showGroups && !names.length) {
         chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，点「管理分组」添加</span>');
     }
 
-    refs.groupStrip.innerHTML = chips.join('');
+    const html = chips.join('');
+    if (refs.groupStrip.innerHTML !== html) {
+        const focused = document.activeElement;
+        const focusKey = refs.groupStrip.contains(focused) ? [focused.dataset.act, focused.dataset.group] : null;
+        refs.groupStrip.innerHTML = html;
+        if (focusKey) [...refs.groupStrip.querySelectorAll('button')].find((button) =>
+            button.dataset.act === focusKey[0] && button.dataset.group === focusKey[1])?.focus({ preventScroll: true });
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1338,10 +1430,14 @@ function renderShelf() {
     state.lastSlice = slice;
 
     if (refs.shelfLabel) {
-        if (state.chatOnly) {
-            refs.shelfLabel.textContent = `本窗口世界书 · ${list.length} 本`;
+        const searchStatus = chatBookSearch?.loading ? ' · 正在查找聊天书'
+            : chatBookSearch?.failed ? ' · 部分聊天书未能读取' : '';
+        if (state.globalOnly) {
+            refs.shelfLabel.textContent = `全局书 · ${list.length} 本${searchStatus}`;
+        } else if (state.chatOnly) {
+            refs.shelfLabel.textContent = `本窗口世界书 · ${list.length} 本${searchStatus}`;
         } else if (state.query.trim()) {
-            refs.shelfLabel.textContent = `搜索结果 · ${list.length} 本`;
+            refs.shelfLabel.textContent = `搜索结果 · ${list.length} 本${searchStatus}`;
         } else if (state.activeGroup) {
             refs.shelfLabel.textContent = `分组 · ${state.activeGroup} · ${list.length} 本`;
         } else {
@@ -1356,7 +1452,12 @@ function renderShelf() {
     if (!state.books.length) {
         content = '<div class="wbv-empty">还没有世界书。点「创建」新建一本，或点「导入」放进第一本书。</div>';
     } else if (!list.length) {
-        if (state.chatOnly) {
+        if (chatBookSearch?.loading) {
+            content = '<div class="wbv-empty">正在查找聊天书…</div>';
+        } else if (state.globalOnly) {
+            const message = booksInScope().length ? '没有符合关键词的全局书。' : '尚未开启全局书。';
+            content = `<div class="wbv-empty">${message}</div>`;
+        } else if (state.chatOnly) {
             const message = booksInScope().length ? '没有符合当前搜索或分组条件的世界书。' : '当前聊天没有绑定或全局开启的世界书。';
             content = `<div class="wbv-empty">${message}</div>`;
         } else {
@@ -1371,7 +1472,8 @@ function renderShelf() {
         </div>`;
     }
 
-    refs.shelfZone.innerHTML = content + (state.sorting ? '' : detailHtml(slice));
+    const showDetail = !state.sorting && (!state.query.trim() || list.some(({ name }) => name === state.selected));
+    refs.shelfZone.innerHTML = content + (showDetail ? detailHtml(slice) : '');
     renderSortControls(list);
 }
 
@@ -2167,8 +2269,8 @@ function onRootInput(event) {
         clearSortSelection();
         state.query = event.target.value;
         state.page = 0;
+        queueChatBookSearch();
         renderShelf();
-        renderGroups();
     } else if (role === 'toc-search') {
         state.reader.query = event.target.value;
         renderTocList();
@@ -2222,6 +2324,7 @@ async function runBookManagement(operation, target) {
         const newName = typeof name === 'string' ? name : operation === 'importBook'
             ? state.books.find((book) => !namesBefore.has(book.name))?.name : null;
         if (newName && state.books.some((book) => book.name === newName)) {
+            if (state.globalOnly && !bindingsFor(newName).global) setGlobalFilter(false);
             await selectBook(newName);
         }
     } finally {
@@ -2285,6 +2388,7 @@ async function handleAction(action, el) {
         case 'clear-search':
             clearSortSelection();
             state.query = '';
+            cancelChatBookSearch();
             if (refs.shelfSearch) refs.shelfSearch.value = '';
             state.page = state.selected ? pageOfBook(state.selected) : 0;
             renderShelf();
@@ -2324,12 +2428,16 @@ async function handleAction(action, el) {
         case 'chat-books':
             refreshBindingStatus({ toggleChatFilter: true });
             return;
+        case 'filter-globals':
+            setGlobalFilter(true);
+            return;
         case 'filter-group':
             clearSortSelection();
+            state.globalOnly = false;
             state.activeGroup = group || null;
             state.page = 0;
             renderGroups();
-            renderShelf();
+            renderShelfSelection();
             return;
         case 'read':
             if (!state.selected) return;
@@ -3826,15 +3934,16 @@ function toast(message) {
 }
 
 /* ------------------------------------------------------------------ */
-/* SillyTavern 适配器                                                  */
+/* 两端共用的原版世界书接口                                            */
 /* ------------------------------------------------------------------ */
 
-function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync }) {
+function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, loadCharacterChatBooks }) {
     let booksChangedCallback = null;
     let bookUpdatedCallback = null;
     let drawerCallback = null;
     let observer = null;
     let drawerObserver = null;
+    const cleanup = [];
 
     const worldNames = () => {
         if (Array.isArray(worldInfo.world_names)) return [...worldInfo.world_names];
@@ -3848,21 +3957,33 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
 
     const getChatId = (context = globalThis.SillyTavern?.getContext?.()) => script.getCurrentChatId?.() ?? context?.chatId;
     const isOpenChat = (id) => id !== undefined && id !== null && id !== '';
+    const characterFile = (avatar) => getCharaFilename?.(null, { manualAvatarKey: avatar }) ?? avatar.replace(/\.[^/.]+$/, '');
+    const characterName = (character) => character.name || character.data?.name || characterFile(character.avatar);
+
+    function getChatContext() {
+        const context = globalThis.SillyTavern?.getContext?.();
+        const chatId = getChatId(context);
+        const characters = script.characters ?? context?.characters ?? [];
+        const currentId = script.this_chid ?? context?.characterId;
+        // 群聊的聊天书保留为当前聊天绑定，但不归到某个发言角色名下。
+        const current = isOpenChat(chatId) && !context?.groupId ? characters[currentId] : null;
+        return { chatId, characters, current, metadata: script.chat_metadata ?? context?.chatMetadata };
+    }
+
+    function getCharacterSearch(query) {
+        const { chatId, characters, current } = getChatContext();
+        const targets = characters.filter((character) => character?.avatar && searchKey(characterName(character)).includes(query))
+            .map((character) => ({ avatar: character.avatar, name: characterName(character) }));
+        return { targets, currentAvatar: current?.avatar, currentChat: chatId };
+    }
 
     function getBindings() {
         const names = worldNames();
         const globals = globalNames();
-        const context = globalThis.SillyTavern?.getContext?.();
-        const chatId = getChatId(context);
-        const hasChat = isOpenChat(chatId);
-        const characters = script.characters ?? context?.characters ?? [];
-        const currentId = script.this_chid ?? context?.characterId;
-        // 群聊没有固定的当前角色；不将轮流回复或查看角色卡误认成单聊。
-        const current = hasChat && !context?.groupId ? characters[currentId] : null;
-        const metadata = script.chat_metadata ?? context?.chatMetadata;
-        const chatBook = hasChat ? metadata?.[worldInfo.METADATA_KEY ?? 'world_info'] : null;
+        const { chatId, characters, current, metadata } = getChatContext();
+        const chatBook = isOpenChat(chatId) ? metadata?.[worldInfo.METADATA_KEY ?? 'world_info'] : null;
         const known = new Map(names.map((name) => [name, {
-            global: globals.has(name), characters: [], currentCharacter: false,
+            name, global: globals.has(name), characters: [], currentCharacter: false,
             chatName: name === chatBook ? String(chatId) : '',
         }]));
         const lore = Array.isArray(worldInfo.world_info?.charLore) ? worldInfo.world_info.charLore : [];
@@ -3872,7 +3993,7 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         for (const character of characters) {
             const avatar = character?.avatar;
             if (!avatar) continue;
-            const file = getCharaFilename?.(null, { manualAvatarKey: avatar }) ?? avatar.replace(/\.[^/.]+$/, '');
+            const file = characterFile(avatar);
             // 原版角色卡的直接绑定和附加绑定都归为「角色书」。
             const main = character.data?.extensions?.world;
             const extras = extrasByFile.get(file);
@@ -3885,7 +4006,8 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
                 const roleBook = name === main || Boolean(extras?.has(name));
                 const isCurrentCharacter = character === current;
                 binding.characters.push({
-                    name: character.name || file,
+                    avatar,
+                    name: characterName(character),
                     roleBook,
                     chatBook: isCurrentCharacter && name === chatBook,
                 });
@@ -4052,8 +4174,15 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
             } catch (error) {
                 console.warn('[WBV] 世界书列表初始化失败', error);
             }
-            const top = document.getElementById('wiTopBlock');
-            top?.classList.add('wbv-original-hidden');
+        },
+
+        dispose() {
+            observer?.disconnect();
+            drawerObserver?.disconnect();
+            booksChangedCallback = null;
+            bookUpdatedCallback = null;
+            drawerCallback = null;
+            for (const unsubscribe of cleanup.splice(0)) unsubscribe();
         },
 
         async getBooks() {
@@ -4061,6 +4190,8 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
         },
 
         getBindings,
+        getCharacterSearch,
+        loadCharacterChatBooks,
         hasCurrentChat: () => isOpenChat(getChatId()),
 
         async setEnabled(name, enabled) {
@@ -4303,19 +4434,30 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
 
         onBindingsChanged(callback) {
             let timer;
+            let historyDirty = false;
             const schedule = () => {
                 clearTimeout(timer);
                 // 等原版 change 处理器写完聊天元数据，再读取三个绑定来源。
-                timer = setTimeout(callback, 0);
+                timer = setTimeout(() => {
+                    const refreshHistory = historyDirty;
+                    historyDirty = false;
+                    callback({ refreshHistory });
+                }, 0);
+            };
+            const scheduleHistory = () => {
+                historyDirty = true;
+                schedule();
             };
             const onChange = (event) => {
                 if (event.target?.matches?.('#world_info, .chat_world select, .chat_world_info_selector')) schedule();
             };
             const types = script.event_types ?? {};
             const source = script.eventSource;
-            const events = [types.APP_READY, types.CHAT_CHANGED, types.CHAT_RENAMED, types.CHARACTER_EDITED,
-                types.CHARACTER_PAGE_LOADED, types.WORLDINFO_SETTINGS_UPDATED, types.SETTINGS_UPDATED].filter(Boolean);
+            const events = [types.APP_READY, types.CHARACTER_EDITED, types.CHARACTER_PAGE_LOADED,
+                types.CHARACTER_DELETED, types.WORLDINFO_SETTINGS_UPDATED, types.SETTINGS_UPDATED].filter(Boolean);
+            const historyEvents = [types.CHAT_CHANGED, types.CHAT_RENAMED, types.CHAT_CREATED, types.CHAT_DELETED].filter(Boolean);
             for (const type of events) source?.on?.(type, schedule);
+            for (const type of historyEvents) source?.on?.(type, scheduleHistory);
             document.addEventListener('change', onChange, true);
             // 原版也可以通过命令建立聊天书，只改变聊天书图标而不触发选择框。
             const chatIcons = new MutationObserver(schedule);
@@ -4325,6 +4467,7 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
             return () => {
                 clearTimeout(timer);
                 for (const type of events) source?.removeListener?.(type, schedule);
+                for (const type of historyEvents) source?.removeListener?.(type, scheduleHistory);
                 document.removeEventListener('change', onChange, true);
                 chatIcons.disconnect();
             };
@@ -4332,9 +4475,10 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
 
         onBookUpdated(callback) {
             bookUpdatedCallback = callback;
-            script.eventSource.on(script.event_types.WORLDINFO_UPDATED, (name, data) => {
-                bookUpdatedCallback?.(name, data);
-            });
+            const type = script.event_types.WORLDINFO_UPDATED;
+            const onUpdate = (name, data) => bookUpdatedCallback?.(name, data);
+            script.eventSource.on(type, onUpdate);
+            cleanup.push(() => script.eventSource.removeListener?.(type, onUpdate));
         },
 
         onThemeChanged(callback) {
@@ -4342,7 +4486,9 @@ function createSillyTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, tran
             const source = script.eventSource;
             if (!source || typeof source.on !== 'function') return;
             if (types.THEME_CHANGED) {
-                source.on(types.THEME_CHANGED, debounce(() => callback?.(), 120));
+                const onTheme = debounce(() => callback?.(), 120);
+                source.on(types.THEME_CHANGED, onTheme);
+                cleanup.push(() => source.removeListener?.(types.THEME_CHANGED, onTheme));
             }
         },
 
