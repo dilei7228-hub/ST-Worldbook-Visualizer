@@ -1082,8 +1082,6 @@
     align-items: center;
     gap: 9px;
     margin-bottom: 9px;
-    /* 给右上角的退出按钮让位 */
-    padding-right: 32px;
 }
 
 #wbv-root .wbv-reader-back {
