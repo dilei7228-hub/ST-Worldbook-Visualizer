@@ -589,6 +589,16 @@ function releaseShelfInterface() {
     portal = null;
 }
 
+/** 关闭面板所在的抽屉，等效于点一下顶栏的世界书开关。 */
+function closePanel() {
+    if (typeof releaseDrawerLock?.close === 'function') {
+        releaseDrawerLock.close();
+        return;
+    }
+    // 锁未建立（如预览环境）时退回原生开关
+    document.getElementById('WIDrawerIcon')?.closest('.drawer-toggle')?.click();
+}
+
 function lockWorldDrawer(drawer) {
     const icon = document.getElementById('WIDrawerIcon');
     const toggle = icon?.closest('.drawer-toggle');
@@ -629,7 +639,7 @@ function lockWorldDrawer(drawer) {
     });
     observer.observe(drawer, { attributes: true, attributeFilter: ['class'] });
 
-    return () => {
+    const release = () => {
         observer.disconnect();
         clearTimeout(closeTimer);
         toggle.removeEventListener('click', onToggle, true);
@@ -640,10 +650,21 @@ function lockWorldDrawer(drawer) {
         drawer.classList.toggle('pinnedOpen', nativePinChanged ? pin.checked : wasPinned);
         icon.classList.toggle('drawerPinnedOpen', nativePinChanged ? pin.checked : iconWasPinned);
     };
+    // 面板右上角的退出按钮：等效于真实点击顶栏开关。
+    // 程序触发的点击不是 trusted 事件，onToggle 不会放行，这里直接标记手动关闭。
+    release.close = () => {
+        if (!drawer.classList.contains('openDrawer')) return;
+        manualClose = true;
+        clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => { manualClose = false; }, 0);
+        toggle.click();
+    };
+    return release;
 }
 
 function shellHtml() {
     return `
+<button class="wbv-close" type="button" data-act="close-panel" title="收起面板" aria-label="收起面板">×</button>
 <div class="wbv-hero">
     <div class="wbv-nav">
         <button class="wbv-round" type="button" data-act="prev" aria-label="上一本">‹</button>
@@ -2379,6 +2400,9 @@ async function handleAction(action, el) {
     const group = el.dataset.group ?? '';
 
     switch (action) {
+        case 'close-panel':
+            closePanel();
+            return;
         case 'toggle-global':
             await runBindingWrite(toggleGlobal);
             return;

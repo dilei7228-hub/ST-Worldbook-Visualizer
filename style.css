@@ -141,6 +141,8 @@
     align-items: center;
     gap: 9px;
     min-width: 0;
+    /* 给右上角的退出按钮让位 */
+    padding-right: 32px;
 }
 
 #wbv-root .wbv-round {
@@ -171,6 +173,41 @@
 }
 
 #wbv-root .wbv-round:active {
+    transform: scale(0.94);
+}
+
+/* 右上角圆形退出按钮：书架和阅读视图都常驻，点一下收起整个抽屉 */
+#wbv-root .wbv-close {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    z-index: 6;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--wbv-ink-3);
+    font-size: 16px;
+    line-height: 1;
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    box-shadow:
+        inset 0 1px 0 var(--wbv-h1),
+        0 6px 16px -12px var(--wbv-sh1);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    transition: transform 0.18s ease, background 0.18s ease, color 0.18s ease;
+}
+
+#wbv-root .wbv-close:hover {
+    background: var(--wbv-s4);
+    color: var(--wbv-ink-2);
+    transform: translateY(-1px);
+}
+
+#wbv-root .wbv-close:active {
     transform: scale(0.94);
 }
 
@@ -1039,6 +1076,8 @@
     align-items: center;
     gap: 9px;
     margin-bottom: 9px;
+    /* 给右上角的退出按钮让位 */
+    padding-right: 32px;
 }
 
 #wbv-root .wbv-reader-back {
