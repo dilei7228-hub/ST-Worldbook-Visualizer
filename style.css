@@ -1612,60 +1612,20 @@
     font-weight: 600;
 }
 
-/* ---------- 阅读模式：彻底隐藏原版条目表单 ---------- */
+/* ---------- 仅在书架接管期间隐藏宿主控件 ---------- */
 
-#WorldInfo.wbv-reading #wiTopBlock,
-#preview-drawer.wbv-reading #wiTopBlock {
-    display: none !important;
-}
-
+#WorldInfo.wbv-active #wiTopBlock,
+#preview-drawer.wbv-active #wiTopBlock,
 #WorldInfo.wbv-active #world_popup,
 #preview-drawer.wbv-active #world_popup {
     display: none !important;
 }
 
-/* ---------- 原版模式：彻底恢复原版，只留一个回书架的胶囊 ---------- */
-
-#WorldInfo.wbv-original #wbv-root,
-#preview-drawer.wbv-original #wbv-root {
-    display: none !important;
-}
-
-#WorldInfo.wbv-original #world_popup,
-#preview-drawer.wbv-original #world_popup {
-    display: block !important;
-}
-
+/* 返回入口位于扩展设置，随容器正常排版，不覆盖原版世界书。 */
 .wbv-back-shelf {
-    display: none;
-}
-
-#WorldInfo.wbv-original > .wbv-back-shelf,
-#preview-drawer.wbv-original > .wbv-back-shelf {
-    display: inline-flex;
-    position: fixed;
-    top: 46px;
-    right: 12px;
-    z-index: 60;
-    align-items: center;
-    gap: 4px;
-    height: 28px;
-    padding: 0 12px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--SmartThemeBodyColor, #e8e8e8);
-    background: var(--SmartThemeBlurTintColor, rgba(40, 40, 44, 0.92));
-    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
-    box-shadow: 0 8px 18px -8px rgba(0, 0, 0, 0.55);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    cursor: pointer;
-}
-
-#WorldInfo.wbv-original > .wbv-back-shelf:hover,
-#preview-drawer.wbv-original > .wbv-back-shelf:hover {
-    filter: brightness(1.12);
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
 }
 
 /* ---------- 条目就地编辑器 ---------- */
@@ -2565,11 +2525,6 @@
         gap: 24px;
         padding-inline: 16px;
     }
-}
-
-/* 原版设置默认收起 */
-#wiTopBlock.wbv-original-hidden {
-    display: none !important;
 }
 
 /* ---------- 排序手势与跨层投放 ---------- */
