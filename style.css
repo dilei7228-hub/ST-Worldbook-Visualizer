@@ -1066,6 +1066,12 @@
     display: none;
 }
 
+/* 退出按钮只在书架总页显示，进入条目阅读视图后隐藏 */
+#WorldInfo.wbv-reading #wbv-root .wbv-close,
+#preview-drawer.wbv-reading #wbv-root .wbv-close {
+    display: none;
+}
+
 #WorldInfo.wbv-reading #wbv-root .wbv-reader,
 #preview-drawer.wbv-reading #wbv-root .wbv-reader {
     display: block;

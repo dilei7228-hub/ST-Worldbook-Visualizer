@@ -786,7 +786,8 @@ function shellHtml() {
             <label class="wbv-ef"><span>目标世界书</span><select data-role="copy-target"></select></label>
             <div class="wbv-batch-actions">
                 <button type="button" data-role="copy-apply" data-act="copy-apply">复制到目标世界书</button>
-                <span class="wbv-batch-result" data-role="copy-hint">保留原条目和插入顺序</span>
+                <button type="button" data-role="move-apply" data-act="move-apply">移动到目标世界书</button>
+                <span class="wbv-batch-result" data-role="copy-hint">保留原顺序</span>
             </div>
         </div>
         <div data-role="toc-list"></div>
@@ -836,7 +837,7 @@ function cacheRefs() {
     refs.batchCount = get('batch-count');
     refs.batchActions = get('batch-actions');
     refs.batchButtons = refs.batchActions.querySelectorAll('button');
-    for (const role of ['replace-tools', 'replace-find', 'replace-value', 'replace-titles', 'replace-apply', 'replace-count', 'replace-result', 'copy-tools', 'copy-target', 'copy-apply', 'copy-hint']) {
+    for (const role of ['replace-tools', 'replace-find', 'replace-value', 'replace-titles', 'replace-apply', 'replace-count', 'replace-result', 'copy-tools', 'copy-target', 'copy-apply', 'move-apply', 'copy-hint']) {
         const key = role.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
         refs[key] = get(role);
     }
@@ -1939,7 +1940,8 @@ function updateBatchControls(total = refs.tocList.querySelectorAll('.wbv-toc-row
     const hasTarget = batchMode === 'copy' && updateCopyTargets();
     refs.copyTarget.disabled = loading || busy || !hasTarget;
     refs.copyApply.disabled = refs.copyTarget.disabled || !refs.copyTarget.value || !batchUids.size;
-    refs.copyHint.textContent = hasTarget ? '保留原条目和插入顺序' : '请先创建或导入另一本世界书';
+    refs.moveApply.disabled = refs.copyApply.disabled;
+    refs.copyHint.textContent = hasTarget ? '保留原顺序' : '请先创建或导入另一本世界书';
 }
 
 function syncBatchChecks() {
@@ -2542,6 +2544,9 @@ async function handleAction(action, el) {
         case 'copy-apply':
             if (!el.disabled && state.reader.batchMode === 'copy') await copyReaderEntries();
             return;
+        case 'move-apply':
+            if (!el.disabled && state.reader.batchMode === 'copy') await moveReaderEntries();
+            return;
         case 'toggle-light': {
             const entry = state.reader.data?.entries?.[uid];
             if (entry && !state.reader.batchMode) await applyReaderChange([uid], entry.constant ? 'green' : 'blue');
@@ -2843,6 +2848,47 @@ async function copyReaderEntries() {
         state.reader.batchUids.clear();
         toast(`已复制 ${copied.length} 个条目到「${target}」，原条目保留${groupsSaved ? '' : '（书架分组未能复制）'}`);
     }, '未能确认复制成功，请先检查目标世界书');
+}
+
+async function moveReaderEntries() {
+    if (!adapter.moveEntries) return toast('当前环境不支持迁移条目');
+    const target = refs.copyTarget.value;
+    const uids = [...state.reader.batchUids];
+    if (!target || !uids.length) return;
+    await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
+        snapshotDirtyEditors();
+        if (uids.some((uid) => state.reader.drafts.has(uid))) return toast('所选条目有未保存的修改，请先保存再迁移');
+        const { moved, sourceData } = await currentAdapter.moveEntries(name, target, uids);
+        if (!isCurrent()) return;
+        const source = entryGroupsOf(name);
+        const destination = entryGroupsOf(target);
+        const destMembers = { __proto__: null, ...destination.members };
+        const destGroups = new Set(destination.groups);
+        const srcMembers = { __proto__: null, ...source.members };
+        let changed = false;
+        for (const { sourceUid, uid } of moved) {
+            if (source.members[sourceUid]?.length) {
+                destMembers[uid] = [...source.members[sourceUid]];
+                for (const group of destMembers[uid]) destGroups.add(group);
+                changed = true;
+            }
+            if (Object.hasOwn(srcMembers, sourceUid)) {
+                delete srcMembers[sourceUid];
+                changed = true;
+            }
+        }
+        const groupsSaved = !changed || (saveEntryGroups(target, [...destGroups], destMembers)
+            && saveEntryGroups(name, source.groups, srcMembers));
+        state.reader.data = sourceData;
+        if (state.selected === name) state.selectedData = sourceData;
+        const removedUids = new Set(moved.map(({ sourceUid }) => sourceUid));
+        state.reader.openUids = state.reader.openUids.filter((id) => !removedUids.has(id));
+        for (const sourceUid of removedUids) state.reader.advancedUids.delete(sourceUid);
+        state.reader.batchUids.clear();
+        renderReader();
+        renderShelf();
+        toast(`已迁移 ${moved.length} 个条目到「${target}」${groupsSaved ? '' : '（书架分组未能迁移）'}`);
+    }, '未能确认迁移成功，请先检查目标世界书');
 }
 
 const ENTRY_CHANGES = new Map([
@@ -4394,6 +4440,48 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (copied.length) await saveAndVerifyBook(target, data, (saved) => copied.every(({ uid }) =>
                 JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
             return copied;
+        },
+
+        async moveEntries(name, target, uids) {
+            if (name === target) throw new Error('目标不能是当前世界书');
+            const [source, destination] = await Promise.all([readBook(name), readBook(target)]);
+            const data = structuredClone(destination);
+            const used = new Set(Object.keys(data.entries));
+            const moved = [];
+            for (const sourceUid of new Set(uids)) {
+                const entry = Object.hasOwn(source.entries, sourceUid) && source.entries[sourceUid];
+                if (!entry) throw new Error('所选条目已不存在');
+                const newUid = worldInfo.createWorldInfoEntry(target, data)?.uid;
+                if (newUid == null || used.has(String(newUid)) || !Object.hasOwn(data.entries, newUid)) {
+                    throw new Error('无法分配目标条目 UID');
+                }
+                used.add(String(newUid));
+                data.entries[newUid] = { ...structuredClone(entry), uid: newUid };
+                if (Array.isArray(source.originalData?.entries) && Array.isArray(data.originalData?.entries)) {
+                    const original = source.originalData.entries.find((item) => item && String(item.uid ?? item.id) === sourceUid);
+                    if (original) {
+                        const savedOriginal = structuredClone(original);
+                        if (Object.hasOwn(savedOriginal, 'uid')) savedOriginal.uid = newUid;
+                        if (Object.hasOwn(savedOriginal, 'id')) savedOriginal.id = newUid;
+                        data.originalData.entries.push(savedOriginal);
+                    }
+                }
+                moved.push({ sourceUid, uid: String(newUid) });
+            }
+            if (!moved.length) return { moved, sourceData: source };
+            await saveAndVerifyBook(target, data, (saved) => moved.every(({ uid }) =>
+                JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
+            // 迁移与复制的区别：目标书新增同一条目后，源世界书里的原条目要被移除。
+            const remaining = structuredClone(source);
+            const removed = new Set(moved.map(({ sourceUid }) => sourceUid));
+            for (const sourceUid of removed) delete remaining.entries[sourceUid];
+            if (Array.isArray(remaining.originalData?.entries)) {
+                remaining.originalData.entries = remaining.originalData.entries.filter(
+                    (item) => !item || !removed.has(String(item.uid ?? item.id)));
+            }
+            await saveAndVerifyBook(name, remaining, (saved) => moved.every(({ sourceUid }) =>
+                !Object.hasOwn(saved.entries || {}, sourceUid)));
+            return { moved, sourceData: remaining };
         },
 
         dispose() {
