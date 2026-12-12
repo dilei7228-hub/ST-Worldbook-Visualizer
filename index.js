@@ -678,7 +678,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="import">导入</button>
         <button class="wbv-chip" type="button" data-act="export">导出</button>
         <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格</button>
-        <button class="wbv-chip" type="button" data-act="original" title="切回酒馆原版；在扩展设置中可返回书架">原版</button>
+        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版</button>
         <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
         <button class="wbv-chip" type="button" data-act="view-groups" aria-controls="wbv-group-strip" aria-expanded="false">查看分组</button>
@@ -3066,7 +3066,7 @@ async function deleteEntryFromCard(uid) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 原版模式：世界书抽屉交还宿主，返回入口放在扩展设置                    */
+/* 原版模式：世界书抽屉交还宿主，只保留原来的「书架」按钮               */
 /* ------------------------------------------------------------------ */
 
 let backToShelfBtn = null;
@@ -3077,19 +3077,18 @@ function removeBackToShelfButton() {
 }
 
 function mountBackToShelfButton() {
-    if (backToShelfBtn?.isConnected) return;
-    const container = document.getElementById('extensions_settings')
-        ?? document.getElementById('rm_extensions_block');
-    const target = container && !scope.contains(container)
-        ? container
-        : (ui.preview && scope !== document.body ? scope.parentElement : document.body);
-    if (!target || scope.contains(target)) return;
+    if (!scope || backToShelfBtn?.isConnected) return;
     backToShelfBtn = document.createElement('button');
     backToShelfBtn.type = 'button';
-    backToShelfBtn.className = 'menu_button wbv-back-shelf';
-    backToShelfBtn.textContent = '可视化世界书架：返回书架';
-    backToShelfBtn.addEventListener('click', exitOriginalMode);
-    target.appendChild(backToShelfBtn);
+    backToShelfBtn.className = 'wbv-back-shelf';
+    backToShelfBtn.textContent = '书架';
+    backToShelfBtn.title = '回到书架';
+    backToShelfBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        exitOriginalMode();
+    });
+    scope.appendChild(backToShelfBtn);
 }
 
 function enterOriginalMode() {
@@ -3113,17 +3112,6 @@ function exitOriginalMode() {
     writeSetting('originalMode', false);
     claimShelfInterface();
     void refreshBooks({ loadSelected: true });
-    // 通过宿主原有的开关打开世界书，避免直写它的开关、焦点或布局状态。
-    if (!ui.preview) {
-        const settings = document.getElementById('rm_extensions_block');
-        if (scope.classList.contains('openDrawer') && settings?.classList.contains('openDrawer')
-            && !settings.classList.contains('pinnedOpen')) {
-            settings.closest('.drawer')?.querySelector('.drawer-toggle')?.click();
-        }
-        if (!scope.classList.contains('openDrawer')) {
-            document.getElementById('WIDrawerIcon')?.closest('.drawer-toggle')?.click();
-        }
-    }
 }
 
 async function toggleEntry(uid) {
