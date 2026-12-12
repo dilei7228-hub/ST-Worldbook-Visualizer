@@ -1621,11 +1621,33 @@
     display: none !important;
 }
 
-/* 返回入口位于扩展设置，随容器正常排版，不覆盖原版世界书。 */
-.wbv-back-shelf {
-    max-width: 100%;
-    white-space: normal;
-    text-align: start;
+/* 仅定位「书架」按钮本身，不改变原版抽屉和编辑区的样式。 */
+#WorldInfo > .wbv-back-shelf,
+#preview-drawer > .wbv-back-shelf {
+    display: inline-flex;
+    position: fixed;
+    top: 46px;
+    right: 12px;
+    z-index: 60;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--SmartThemeBodyColor, #e8e8e8);
+    background: var(--SmartThemeBlurTintColor, rgba(40, 40, 44, 0.92));
+    border: 1px solid var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.18));
+    box-shadow: 0 8px 18px -8px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    cursor: pointer;
+}
+
+#WorldInfo > .wbv-back-shelf:hover,
+#preview-drawer > .wbv-back-shelf:hover {
+    filter: brightness(1.12);
 }
 
 /* ---------- 条目就地编辑器 ---------- */
