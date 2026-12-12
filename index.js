@@ -300,10 +300,6 @@ function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
 }
 
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function debounce(fn, wait = 120) {
     let timer = null;
     return (...args) => {
@@ -443,10 +439,7 @@ async function start(generation) {
             return;
         }
 
-        await tavernAdapter.init();
-        if (generation !== lifecycle) return;
         const insertBefore = document.getElementById('wiTopBlock');
-        insertBefore?.classList.add('wbv-original-hidden');
         await mount({ host, scope: worldInfoScope, insertBefore, adapter: tavernAdapter, preview: false });
     } catch (error) {
         if (generation !== lifecycle) return;
@@ -458,31 +451,14 @@ async function start(generation) {
 export function onDisable() {
     ++lifecycle;
     initInFlight = null;
-    cancelChatBookSearch();
-    const oldAdapter = adapter;
-    try {
-        stopBindingWatch?.();
-        stopBindingWatch = null;
-        oldAdapter?.dispose?.();
-        dismissPanelDialog?.();
-        releaseDrawerLock?.();
-        releaseDrawerLock = null;
-        state.reader.session++;
-        root?.remove();
-        scope?.classList.remove('wbv-reading');
-        scope?.classList.remove('wbv-active');
-        scope?.classList.remove('wbv-original');
-        backToShelfBtn?.remove();
-        backToShelfBtn = null;
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-        document.getElementById('wbv-portal')?.remove();
-        portal = null;
-    } catch (error) {
-        console.warn('[WBV] 清理失败', error);
-    }
+    state.originalSettings = true;
+    state.reader.session++;
+    state.reader.open = false;
+    releaseShelfInterface();
     root = null;
     scope = null;
     ui = null;
+    adapter = null;
 }
 
 async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview }) {
@@ -497,10 +473,9 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.query = '';
     state.page = 0;
     state.reader.open = false;
-    state.originalSettings = false;
+    state.originalSettings = Boolean(readSetting('originalMode', false));
     scope = scopeElement;
-    ui = { preview };
-    scope?.classList.add('wbv-active');
+    ui = { host, insertBefore, preview };
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
     state.bookModel = bookModelOf(readSetting('bookModel', 'classic')).id;
@@ -527,31 +502,24 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     root.id = 'wbv-root';
     root.innerHTML = shellHtml();
 
-    if (insertBefore && insertBefore.parentElement === host) {
-        host.insertBefore(root, insertBefore);
-    } else {
-        host.appendChild(root);
-    }
-
-    const mountedRoot = root;
-    const ifMounted = (callback) => (...args) => {
-        if (root === mountedRoot) return callback(...args);
-    };
     cacheRefs();
     wireEvents();
-    if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
-    mountBackToShelfButton();
-
-    // 上次留在原版模式的话，这次打开也直接恢复原版
-    if (readSetting('originalMode', false)) {
-        state.originalSettings = true;
-        scope?.classList.add('wbv-original');
-        document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
+    // 刷新后若记住的是原版，从一开始就不挂书架，也不监听原版控件。
+    if (state.originalSettings) mountBackToShelfButton();
+    else {
+        claimShelfInterface();
+        await refreshBooks({ loadSelected: true });
     }
+}
 
-    adapter.onBooksChanged?.(debounce(ifMounted(() => refreshBooks()), 160));
-    stopBindingWatch = adapter.onBindingsChanged?.(ifMounted(refreshBindingStatus)) ?? null;
-    adapter.onBookUpdated?.(ifMounted((name, data) => {
+function watchShelf() {
+    const session = shelfSession;
+    const ifShelf = (callback) => (...args) => {
+        if (session === shelfSession && shelfIsActive()) return callback(...args);
+    };
+    adapter.onBooksChanged?.(debounce(ifShelf(() => refreshBooks()), 160));
+    stopBindingWatch = adapter.onBindingsChanged?.(ifShelf(refreshBindingStatus)) ?? null;
+    adapter.onBookUpdated?.(ifShelf((name, data) => {
         if (!name) {
             refreshBooks();
             return;
@@ -569,24 +537,57 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         }
         renderShelf();
     }));
-    adapter.onDrawerOpen?.(ifMounted(() => refreshBooks()));
+    adapter.onDrawerOpen?.(ifShelf(() => refreshBooks()));
     // 主题换了 -> 重新推导书脊配色并重绘
-    adapter.onThemeChanged?.(ifMounted(() => {
+    adapter.onThemeChanged?.(ifShelf(() => {
         paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
         applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
     }));
-
-    applyAccent();
-    await refreshBooks({ loadSelected: true });
-    if (root !== mountedRoot) return;
-    renderGroups();
-    renderToolbar();
-    renderReader();
 }
 
 let releaseDrawerLock = null;
+let shelfSession = 0;
+
+function shelfIsActive() {
+    return Boolean(root?.isConnected && !state.originalSettings);
+}
+
+function claimShelfInterface() {
+    const { host, insertBefore, preview } = ui;
+    removeBackToShelfButton();
+    if (insertBefore?.parentElement === host) host.insertBefore(root, insertBefore);
+    else host.appendChild(root);
+    scope.classList.add('wbv-active');
+    if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
+    paletteCache = { key: '', list: null };
+    applyAccent();
+    renderToolbar();
+    watchShelf();
+}
+
+function releaseShelfInterface() {
+    shelfSession++;
+    state.selectedLoading = false;
+    cancelChatBookSearch();
+    scope?.classList.remove('wbv-active', 'wbv-reading');
+    root?.remove();
+    removeBackToShelfButton();
+    for (const cleanup of [releaseDrawerLock, stopBindingWatch, () => adapter?.dispose?.(), dismissPanelDialog]) {
+        try {
+            cleanup?.();
+        } catch (error) {
+            console.warn('[WBV] 释放书架界面失败', error);
+        }
+    }
+    releaseDrawerLock = null;
+    stopBindingWatch = null;
+    dismissPanelDialog = null;
+    clearTimeout(toastTimer);
+    portal?.remove();
+    portal = null;
+}
 
 function lockWorldDrawer(drawer) {
     const icon = document.getElementById('WIDrawerIcon');
@@ -594,6 +595,8 @@ function lockWorldDrawer(drawer) {
     if (!drawer || !toggle) return null;
     const wasPinned = drawer.classList.contains('pinnedOpen');
     const iconWasPinned = icon.classList.contains('drawerPinnedOpen');
+    const pin = drawer.querySelector('#WI_panel_pin');
+    const wasChecked = pin?.checked;
     let open = drawer.classList.contains('openDrawer');
     let manualClose = false;
     let closeTimer;
@@ -631,8 +634,11 @@ function lockWorldDrawer(drawer) {
         clearTimeout(closeTimer);
         toggle.removeEventListener('click', onToggle, true);
         drawer.classList.remove('wbv-keep-open');
-        drawer.classList.toggle('pinnedOpen', wasPinned);
-        icon.classList.toggle('drawerPinnedOpen', iconWasPinned);
+        // 宿主可能在扩展启用之后才读入用户的锁定设置。
+        // 不写复选框；若宿主更新过它，以宿主当前值为准。
+        const nativePinChanged = pin && pin.checked !== wasChecked;
+        drawer.classList.toggle('pinnedOpen', nativePinChanged ? pin.checked : wasPinned);
+        icon.classList.toggle('drawerPinnedOpen', nativePinChanged ? pin.checked : iconWasPinned);
     };
 }
 
@@ -672,7 +678,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="import">导入</button>
         <button class="wbv-chip" type="button" data-act="export">导出</button>
         <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格</button>
-        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版</button>
+        <button class="wbv-chip" type="button" data-act="original" title="切回酒馆原版；在扩展设置中可返回书架">原版</button>
         <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
         <button class="wbv-chip" type="button" data-act="view-groups" aria-controls="wbv-group-strip" aria-expanded="false">查看分组</button>
@@ -797,7 +803,6 @@ function cacheRefs() {
     refs.importFile = get('import-file');
     refs.groupStrip = get('group-strip');
     refs.modeBtn = get('mode-btn');
-    refs.originalBtn = get('original-btn');
     refs.chatFilter = get('chat-filter');
     refs.readerMini = get('reader-mini');
     refs.readerName = get('reader-name');
@@ -1070,7 +1075,7 @@ function readBindingState() {
 }
 
 function refreshBindingStatus({ toggleChatFilter = false, refreshHistory = false } = {}) {
-    if (!root) return;
+    if (!shelfIsActive()) return;
     const wasChatOnly = state.chatOnly;
     readBindingState();
     if (toggleChatFilter && state.hasChat) {
@@ -1113,6 +1118,7 @@ function cancelChatBookSearch() {
 }
 
 function queueChatBookSearch(force = false) {
+    if (!shelfIsActive()) return;
     const query = searchKey(state.query);
     const request = query ? adapter.getCharacterSearch?.(query) : null;
     if (!request?.targets?.length || !adapter.loadCharacterChatBooks) {
@@ -1178,7 +1184,12 @@ function renderShelfSelection() {
     const changed = reconcileScopedSelection();
     renderTop();
     renderShelf();
-    if (changed && state.selected) void loadSelectedData().then(renderShelf);
+    if (changed && state.selected) {
+        const session = shelfSession;
+        void loadSelectedData().then(() => {
+            if (session === shelfSession) renderShelf();
+        });
+    }
 }
 
 function setGlobalFilter(enabled) {
@@ -1230,12 +1241,12 @@ function countEntries(data) {
 }
 
 async function refreshBooks({ loadSelected = false } = {}) {
-    const mountedRoot = root;
-    if (!mountedRoot) return;
+    if (!shelfIsActive()) return;
+    const session = shelfSession;
     let books = [];
     try {
         books = (await adapter.getBooks()) || [];
-        if (root !== mountedRoot) return;
+        if (session !== shelfSession) return;
     } catch (error) {
         console.error('[WBV] 读取世界书列表失败', error);
         return;
@@ -1287,7 +1298,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
     if (shouldLoad) {
         await loadSelectedData();
-        if (root !== mountedRoot) return;
+        if (session !== shelfSession) return;
     }
 
     state.page = clamp(state.page, 0, shelfPageCount() - 1);
@@ -1303,8 +1314,9 @@ async function refreshBooks({ loadSelected = false } = {}) {
 let selectedLoadRequest = 0;
 
 async function loadSelectedData() {
+    if (!shelfIsActive()) return;
     const name = state.selected;
-    const mountedRoot = root;
+    const session = shelfSession;
     const request = ++selectedLoadRequest;
     if (!name) {
         state.selectedData = null;
@@ -1319,13 +1331,14 @@ async function loadSelectedData() {
     } catch (error) {
         console.error('[WBV] 读取世界书内容失败', error);
     }
-    if (root !== mountedRoot || request !== selectedLoadRequest || name !== state.selected) return;
+    if (session !== shelfSession || request !== selectedLoadRequest || name !== state.selected) return;
     state.selectedData = data;
     state.selectedLoading = false;
 }
 
 async function selectBook(name, { keepReader = false } = {}) {
-    if (!name || !bookIsInScope(name)) return;
+    if (!shelfIsActive() || !name || !bookIsInScope(name)) return;
+    const session = shelfSession;
     const changed = state.selected !== name;
     state.selected = name;
     if (state.mode === 'grid') state.gridOpenedBook = name;
@@ -1340,7 +1353,7 @@ async function selectBook(name, { keepReader = false } = {}) {
     renderShelf();
     if (changed || !state.selectedData) {
         await loadSelectedData();
-        renderShelf();
+        if (session === shelfSession) renderShelf();
     }
 }
 
@@ -1381,9 +1394,6 @@ function renderTop() {
 function renderToolbar() {
     if (refs.modeBtn) {
         refs.modeBtn.textContent = state.mode === 'grid' ? '书架' : '网格';
-    }
-    if (refs.originalBtn) {
-        refs.originalBtn.classList.toggle('active', state.originalSettings);
     }
     if (refs.chatFilter) {
         refs.chatFilter.disabled = !state.hasChat;
@@ -1706,7 +1716,7 @@ function applySortOrder(targetName, visibleBooks) {
 /* ------------------------------------------------------------------ */
 
 function renderReader() {
-    if (!root) return;
+    if (!shelfIsActive()) return;
     if (scope) {
         scope.classList.toggle('wbv-reading', state.reader.open);
     }
@@ -2332,6 +2342,16 @@ function onRootChange(event) {
 }
 
 let bookManagementBusy = false;
+let bindingWrites = 0;
+
+async function runBindingWrite(operation) {
+    bindingWrites++;
+    try {
+        await operation();
+    } finally {
+        bindingWrites--;
+    }
+}
 
 async function runBookManagement(operation, target) {
     if (bookManagementBusy || !adapter[operation]) return;
@@ -2360,13 +2380,13 @@ async function handleAction(action, el) {
 
     switch (action) {
         case 'toggle-global':
-            await toggleGlobal();
+            await runBindingWrite(toggleGlobal);
             return;
         case 'toggle-character':
-            await toggleCharacterBook();
+            await runBindingWrite(toggleCharacterBook);
             return;
         case 'toggle-chat':
-            await toggleChatBook();
+            await runBindingWrite(toggleChatBook);
             return;
         case 'prev': {
             const list = currentList();
@@ -2429,8 +2449,7 @@ async function handleAction(action, el) {
             renderShelf();
             return;
         case 'original':
-            if (state.originalSettings) exitOriginalMode();
-            else enterOriginalMode();
+            enterOriginalMode();
             return;
         case 'create':
             await runBookManagement('createBook');
@@ -2911,7 +2930,7 @@ async function enterReader(name) {
     if (!name) return;
     state.selected = name;
     resetBatchMode();
-    state.reader.session++;
+    const session = ++state.reader.session;
     state.reader.open = true;
     state.reader.name = name;
     state.reader.query = '';
@@ -2927,19 +2946,22 @@ async function enterReader(name) {
     renderReader();
 
     try {
-        state.reader.data = await adapter.openBook(name);
-        state.selectedData = state.reader.data;
+        const data = await adapter.openBook(name);
+        if (state.reader.session !== session) return;
+        state.reader.data = data;
+        state.selectedData = data;
     } catch (error) {
         console.error('[WBV] 打开书页失败', error);
     }
 
+    if (state.reader.session !== session || !shelfIsActive()) return;
     state.reader.loading = false;
     renderReader();
     renderTop();
     root.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function exitReader() {
+function exitReader({ silent = false } = {}) {
     state.reader.session++;
     resetBatchMode();
     state.reader.open = false;
@@ -2952,26 +2974,31 @@ function exitReader() {
     scope?.classList.remove('wbv-reading');
     renderTop();
     renderShelf();
-    toast('回到书架');
+    if (!silent) toast('回到书架');
 }
 
 async function refreshReader({ silent = false } = {}) {
-    const name = state.reader.name;
-    if (!name) return;
+    const { name, session } = state.reader;
+    if (!name || !shelfIsActive()) return;
+    const isCurrent = () => shelfIsActive() && state.reader.session === session;
     state.reader.loading = true;
     renderReader();
     try {
         let data = await adapter.refreshBook?.(name);
-        if (!data) data = await adapter.openBook(name);
+        if (!data && isCurrent()) data = await adapter.openBook(name);
+        if (!isCurrent()) return;
         state.reader.data = data || state.reader.data;
         state.selectedData = state.reader.data;
         if (!silent) toast('目录已刷新');
     } catch (error) {
         console.error('[WBV] 刷新目录失败', error);
-        if (!silent) toast('刷新失败');
+        if (isCurrent() && !silent) toast('刷新失败');
+    } finally {
+        if (isCurrent()) {
+            state.reader.loading = false;
+            renderReader();
+        }
     }
-    state.reader.loading = false;
-    renderReader();
 }
 
 /** 保存一张展开的条目卡片：收集字段 -> 写回世界书 -> 用最新数据重绘 */
@@ -3039,47 +3066,64 @@ async function deleteEntryFromCard(uid) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 原版模式：彻底恢复原版界面，右上角留「回到书架」胶囊                  */
+/* 原版模式：世界书抽屉交还宿主，返回入口放在扩展设置                    */
 /* ------------------------------------------------------------------ */
 
 let backToShelfBtn = null;
 
-/** 在原版面板右上角挂一个浮动胶囊，随时切回书架模式 */
+function removeBackToShelfButton() {
+    backToShelfBtn?.remove();
+    backToShelfBtn = null;
+}
+
 function mountBackToShelfButton() {
-    if (!scope || (backToShelfBtn && backToShelfBtn.isConnected)) return;
+    if (backToShelfBtn?.isConnected) return;
+    const container = document.getElementById('extensions_settings')
+        ?? document.getElementById('rm_extensions_block');
+    const target = container && !scope.contains(container)
+        ? container
+        : (ui.preview && scope !== document.body ? scope.parentElement : document.body);
+    if (!target || scope.contains(target)) return;
     backToShelfBtn = document.createElement('button');
     backToShelfBtn.type = 'button';
-    backToShelfBtn.className = 'wbv-back-shelf';
-    backToShelfBtn.textContent = '书架';
-    backToShelfBtn.title = '回到书架';
-    backToShelfBtn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        exitOriginalMode();
-    });
-    scope.appendChild(backToShelfBtn);
+    backToShelfBtn.className = 'menu_button wbv-back-shelf';
+    backToShelfBtn.textContent = '可视化世界书架：返回书架';
+    backToShelfBtn.addEventListener('click', exitOriginalMode);
+    target.appendChild(backToShelfBtn);
 }
 
 function enterOriginalMode() {
+    if (!shelfIsActive()) return;
+    // 改名、导入等操作会临时借用宿主的弹窗/按钮；等事务结束再交还界面。
+    if (bookManagementBusy || bindingWrites || readerChanges.size || otherReaderWrites.size) {
+        toast('请等当前世界书操作完成，再切回原版');
+        return;
+    }
     if (state.sorting && !toggleSortMode()) return;
-    if (state.reader.open) exitReader();
+    if (state.reader.open) exitReader({ silent: true });
     state.originalSettings = true;
     writeSetting('originalMode', true);
-    scope?.classList.remove('wbv-reading');
-    scope?.classList.add('wbv-original');
-    document.getElementById('wiTopBlock')?.classList.remove('wbv-original-hidden');
-    renderToolbar();
-    toast('已恢复原版界面，右上角可切回书架');
+    releaseShelfInterface();
+    mountBackToShelfButton();
 }
 
 function exitOriginalMode() {
+    if (!root || !state.originalSettings) return;
     state.originalSettings = false;
     writeSetting('originalMode', false);
-    scope?.classList.remove('wbv-original');
-    document.getElementById('wiTopBlock')?.classList.add('wbv-original-hidden');
-    renderToolbar();
-    refreshBindingStatus();
-    toast('回到书架模式');
+    claimShelfInterface();
+    void refreshBooks({ loadSelected: true });
+    // 通过宿主原有的开关打开世界书，避免直写它的开关、焦点或布局状态。
+    if (!ui.preview) {
+        const settings = document.getElementById('rm_extensions_block');
+        if (scope.classList.contains('openDrawer') && settings?.classList.contains('openDrawer')
+            && !settings.classList.contains('pinnedOpen')) {
+            settings.closest('.drawer')?.querySelector('.drawer-toggle')?.click();
+        }
+        if (!scope.classList.contains('openDrawer')) {
+            document.getElementById('WIDrawerIcon')?.closest('.drawer-toggle')?.click();
+        }
+    }
 }
 
 async function toggleEntry(uid) {
@@ -3990,6 +4034,7 @@ function confirmDialog({ title, text, confirm = '确定', danger = false }) {
 
 let toastTimer = null;
 function toast(message) {
+    if (!shelfIsActive()) return;
     const host = ensurePortal();
     let node = host.querySelector('.wbv-toast');
     if (!node) {
@@ -4008,9 +4053,6 @@ function toast(message) {
 /* ------------------------------------------------------------------ */
 
 function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, loadCharacterChatBooks }) {
-    let booksChangedCallback = null;
-    let bookUpdatedCallback = null;
-    let drawerCallback = null;
     let observer = null;
     let drawerObserver = null;
     const cleanup = [];
@@ -4162,19 +4204,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
 
     const editorSelect = () => document.getElementById('world_editor_select');
 
+    // 书架选书、打开书页、读取目录只读数据，不改原版下拉框、分页或搜索状态。
     async function openBook(name) {
-        const index = worldNames().indexOf(name);
-        const select = editorSelect();
-        if (index >= 0 && select && select.value !== String(index)) {
-            select.value = String(index);
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        }
         return await worldInfo.loadWorldInfo(name);
-    }
-
-    async function waitForEditor(name) {
-        await openBook(name);
-        await sleep(180);
     }
 
     async function availableName(value, previous) {
@@ -4218,12 +4250,52 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         }
     }
 
-    async function prepareWorldAction(name) {
-        const index = worldNames().indexOf(name);
-        const select = editorSelect();
-        if (index < 0 || !select || !globalThis.jQuery) throw new Error('找不到原版世界书操作');
-        select.value = String(index);
-        await worldInfo.showWorldEditor(name);
+    function selectedNativeBook() {
+        const value = editorSelect()?.value;
+        return value ? worldNames()[Number(value)] || '' : '';
+    }
+
+    async function preserveNativeEditor(operation, { forceRestore = false, renamedBook } = {}) {
+        const previous = selectedNativeBook();
+        const search = document.getElementById('world_info_search');
+        const previousSearch = search?.value;
+        const session = shelfSession;
+        try {
+            return await operation(() => session === shelfSession);
+        } finally {
+            const select = editorSelect();
+            if (select && session === shelfSession) {
+                const names = worldNames();
+                const restored = names.includes(previous) ? previous : renamedBook?.(previous);
+                const index = names.indexOf(restored);
+                const value = index < 0 ? '' : String(index);
+                const searchChanged = search && search.value !== previousSearch;
+                if (forceRestore || select.value !== value || searchChanged) {
+                    select.value = value;
+                    try {
+                        globalThis.jQuery?.(select).trigger('change.select2');
+                        await worldInfo.showWorldEditor(index < 0 ? null : restored);
+                        if (searchChanged && session === shelfSession) {
+                            search.value = previousSearch;
+                            search.dispatchEvent(new Event('input', { bubbles: true }));
+                        }
+                    } catch (error) {
+                        console.warn('[WBV] 恢复原版编辑器失败', error);
+                    }
+                }
+            }
+        }
+    }
+
+    async function withNativeEditor(name, operation, renamedBook) {
+        if (!worldNames().includes(name) || !editorSelect() || !globalThis.jQuery) {
+            throw new Error('找不到原版世界书操作');
+        }
+        // 原版按钮由 showWorldEditor 绑定；不改下拉选项、不触发 change 重置搜索。
+        return preserveNativeEditor(async (isCurrent) => {
+            await worldInfo.showWorldEditor(name);
+            if (isCurrent()) return await operation();
+        }, { forceRestore: true, renamedBook });
     }
 
     function runWorldAction(id) {
@@ -4311,20 +4383,12 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
             return copied;
         },
-        async init() {
-            try {
-                await worldInfo.updateWorldInfoList();
-            } catch (error) {
-                console.warn('[WBV] 世界书列表初始化失败', error);
-            }
-        },
 
         dispose() {
             observer?.disconnect();
             drawerObserver?.disconnect();
-            booksChangedCallback = null;
-            bookUpdatedCallback = null;
-            drawerCallback = null;
+            observer = null;
+            drawerObserver = null;
             for (const unsubscribe of cleanup.splice(0)) unsubscribe();
         },
 
@@ -4368,24 +4432,13 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async toggleEntry(name, uid) {
-            const row = document.querySelector(`#world_popup_entries_list .world_entry[uid="${uid}"]`);
-            const killSwitch = row?.querySelector('.killSwitch');
-            if (killSwitch) {
-                killSwitch.click();
-                await sleep(160);
-                return await worldInfo.loadWorldInfo(name);
-            }
-
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data?.entries?.[uid]) return data;
-            data.entries[uid].disable = !data.entries[uid].disable;
-            await worldInfo.saveWorldInfo(name, data, true);
-            try {
-                await worldInfo.showWorldEditor(name);
-            } catch (error) {
-                console.warn('[WBV] 条目列表刷新失败', error);
-            }
-            return await worldInfo.loadWorldInfo(name);
+            const current = await worldInfo.loadWorldInfo(name);
+            if (!current?.entries?.[uid]) return current;
+            const data = structuredClone(current);
+            const entry = data.entries[uid];
+            entry.disable = !entry.disable;
+            worldInfo.setWIOriginalDataValue?.(data, entry.uid ?? uid, 'enabled', !entry.disable);
+            return await saveAndVerifyBook(name, data, (saved) => saved.entries[uid]?.disable === entry.disable);
         },
 
         async updateEntries(name, uids, patch) {
@@ -4455,7 +4508,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 value: worldInfo.getFreeWorldName(), validate: (value) => availableName(value),
             });
             if (!name) return;
-            if (!await worldInfo.createNewWorldInfo(name)) throw new Error('创建世界书失败');
+            if (!await preserveNativeEditor(() => worldInfo.createNewWorldInfo(name))) throw new Error('创建世界书失败');
             if (!worldNames().includes(name)) throw new Error('没有找到新建的世界书');
             toast(`已创建「${name}」`);
             return name;
@@ -4466,22 +4519,31 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (/\.png$/i.test(file.name) && !file.name.endsWith('.png')) {
                 file = new File([file], file.name.replace(/\.png$/i, '.png'), { type: file.type });
             }
-            await withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
+            await preserveNativeEditor(() => withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
                 title: '覆盖世界书', text: document.createRange().createContextualFragment(text).textContent,
                 confirm: '覆盖', danger: true,
-            } : null }, () => worldInfo.importWorldInfo(file));
+            } : null }, () => worldInfo.importWorldInfo(file)));
         },
 
         async exportBook(name) {
-            await waitForEditor(name);
-            document.getElementById('world_popup_export')?.click();
+            const session = shelfSession;
+            const data = await worldInfo.loadWorldInfo(name);
+            if (!data || session !== shelfSession) return;
+            const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
+            const url = URL.createObjectURL(file);
+            try {
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = `${name}.json`;
+                link.click();
+            } finally {
+                URL.revokeObjectURL(url);
+            }
         },
 
         async renameBook(name) {
-            await prepareWorldAction(name);
-            if (!root) return;
             let renamed;
-            await withShelfDialogs({
+            await withNativeEditor(name, () => withShelfDialogs({
                 input: {
                     header: 'Rename World Info',
                     open: async () => {
@@ -4498,7 +4560,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                     text: document.createRange().createContextualFragment(text).textContent,
                     confirm: '更新关联',
                 } : null,
-            }, () => runWorldAction('world_popup_name_button'));
+            }, () => runWorldAction('world_popup_name_button')), (previous) => previous === name ? renamed : undefined);
             if (!renamed) return;
             const names = worldNames();
             if (!names.includes(renamed) || names.includes(name)) throw new Error('世界书重命名未完成');
@@ -4522,13 +4584,11 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async deleteBook(name) {
-            await prepareWorldAction(name);
-            if (!root) return;
             let accepted = false;
-            await withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
+            await withNativeEditor(name, () => withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
                 title: '删除世界书', text: `确定删除「${name}」吗？此操作不能撤销。`, confirm: '删除', danger: true,
                 onAnswer: (answer) => { accepted = answer; },
-            } : null }, () => runWorldAction('world_popup_delete'));
+            } : null }, () => runWorldAction('world_popup_delete')));
             if (!accepted) return;
             if (worldNames().includes(name)) throw new Error('世界书删除未完成');
             toast(`已删除「${name}」`);
@@ -4570,10 +4630,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         onBooksChanged(callback) {
-            booksChangedCallback = callback;
             const target = document.getElementById('world_info');
             if (target && !observer) {
-                observer = new MutationObserver(debounce(() => booksChangedCallback?.(), 120));
+                observer = new MutationObserver(() => callback());
                 observer.observe(target, { childList: true, subtree: true });
             }
         },
@@ -4620,11 +4679,10 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         onBookUpdated(callback) {
-            bookUpdatedCallback = callback;
             const type = script.event_types.WORLDINFO_UPDATED;
-            const onUpdate = (name, data) => bookUpdatedCallback?.(name, data);
-            script.eventSource.on(type, onUpdate);
-            cleanup.push(() => script.eventSource.removeListener?.(type, onUpdate));
+            if (!type || !script.eventSource?.on) return;
+            script.eventSource.on(type, callback);
+            cleanup.push(() => script.eventSource.removeListener?.(type, callback));
         },
 
         onThemeChanged(callback) {
@@ -4639,13 +4697,12 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         onDrawerOpen(callback) {
-            drawerCallback = callback;
             const drawer = document.getElementById('WorldInfo');
             if (drawer && !drawerObserver) {
                 let wasOpen = drawer.classList.contains('openDrawer');
                 drawerObserver = new MutationObserver(() => {
                     const open = drawer.classList.contains('openDrawer');
-                    if (open && !wasOpen && root) drawerCallback?.();
+                    if (open && !wasOpen) callback();
                     wasOpen = open;
                 });
                 drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['class'] });
