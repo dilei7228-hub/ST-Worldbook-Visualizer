@@ -1256,32 +1256,35 @@ function queueCharacterBookCleanup(payload) {
     const hinted = payload?.character?.avatar ?? payload?.avatar ?? payload?.data?.avatar ?? null;
     let tries = 0;
     let previousMissing = null;
+    let previousBooksKey = null;
     const attempt = () => {
         if (!shelfIsActive() || characterCleanupBusy) return;
         const alive = new Set((adapter.getCharacterSearch?.('')?.targets ?? []).map((target) => target.avatar));
-        const offer = (avatars) => offerCharacterBookCleanup(avatars.map((avatar) => [avatar, snapshot.get(avatar)]));
+        let candidates = null;
         if (hinted) {
             // 有精确参数就不怕列表瞬时清空；列表没刷新完（被删角色仍在）时等它消失再问。
-            if (!alive.has(hinted) && snapshot.has(hinted)) offer([hinted]);
-            else if (++tries < 8) setTimeout(attempt, 250);
+            if (!alive.has(hinted) && snapshot.has(hinted)) candidates = [hinted];
+        } else if (alive.size) {
+            // 宿主重建角色列表时会先清空数组再异步回填，空列表是瞬时状态，不能信。
+            // 拿不到事件参数时靠差集：连续两次结果一致才认定，避免列表重建期间误判。
+            const missing = [...snapshot.keys()].filter((avatar) => !alive.has(avatar));
+            if (missing.length && previousMissing && previousMissing.join() === missing.join()) candidates = missing;
+            previousMissing = missing;
+        }
+        // TauriTavern 删角色后会自行删除「孤儿书」，等它清理完（连续两次书目一致）再弹，
+        // 避免列出或去删宿主已经删掉的书。
+        const booksKey = candidates
+            ? candidates.map((avatar) => [...(snapshot.get(avatar)?.books.keys() ?? [])]
+                .filter((name) => state.books.some((book) => book.name === name)).sort().join('|')).join(';')
+            : null;
+        if (candidates && booksKey === previousBooksKey) {
+            offerCharacterBookCleanup(candidates.map((avatar) => [avatar, snapshot.get(avatar)]));
             return;
         }
-        // 宿主删角色后重建角色列表时会先清空数组再异步回填，
-        // 空列表是瞬时状态，不能据此把快照里所有角色都当成被删。
-        if (!alive.size) {
-            if (++tries < 8) setTimeout(attempt, 250);
-            return;
-        }
-        // 拿不到事件参数时靠差集：连续两次结果一致才认定，避免列表重建期间误判。
-        const missing = [...snapshot.keys()].filter((avatar) => !alive.has(avatar));
-        if (missing.length && previousMissing && previousMissing.join() === missing.join()) {
-            offer(missing);
-            return;
-        }
-        previousMissing = missing;
+        previousBooksKey = booksKey;
         if (++tries < 8) setTimeout(attempt, 250);
     };
-    setTimeout(attempt, 60);
+    setTimeout(attempt, 350);
 }
 
 async function offerCharacterBookCleanup(deleted) {
@@ -1298,11 +1301,15 @@ async function offerCharacterBookCleanup(deleted) {
         if (!items.length) continue;
         const selected = await characterBookCleanupDialog(entry.name, items);
         if (!selected?.length || !shelfIsActive()) continue;
+        // 弹窗期间宿主（如 TauriTavern 的孤儿书清理）可能已删掉某些书，确认时再核一遍。
+        const aliveBooks = new Set((await adapter.getBooks()).map((book) => book.name));
+        const targets = selected.filter((name) => aliveBooks.has(name));
+        if (!targets.length) continue;
         characterCleanupBusy = true;
         let removed = 0;
         let failed = 0;
         try {
-            for (const name of selected) {
+            for (const name of targets) {
                 try {
                     await adapter.deleteBook(name, { confirmed: true, silent: true });
                     removed++;
@@ -4951,6 +4958,8 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async deleteBook(name, { confirmed = false, silent = false } = {}) {
+            // 书可能已被宿主自行删除（如 TauriTavern 的孤儿书清理），幂等返回，不报错。
+            if (!worldNames().includes(name)) return;
             // 角色被删后编辑表单的 #character_world 可能仍指着这本书；原版 deleteWorldInfo
             // 见状会走「保存当前角色」流程，对已不存在的角色报「角色不存在」甚至把角色写回磁盘。
             // 无当前角色时先静默清掉残留值（不触发 change），有当前角色时保留原版解绑流程。
