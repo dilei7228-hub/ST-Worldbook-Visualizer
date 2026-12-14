@@ -1252,15 +1252,36 @@ function queueCharacterBookCleanup(payload) {
     // 事件触发的瞬间先留住旧快照：宿主的绑定刷新（setTimeout 0）会重建快照，
     // 被删角色会从中消失，差集必须用刷新前的这份。
     const snapshot = characterBookSnapshot;
-    // 等宿主把角色移出列表、本轮绑定刷新完成后，再用快照差集找出被删角色。
-    setTimeout(() => {
+    // 原版事件参数是 { id, character }，优先精确定位被删角色。
+    const hinted = payload?.character?.avatar ?? payload?.avatar ?? payload?.data?.avatar ?? null;
+    let tries = 0;
+    let previousMissing = null;
+    const attempt = () => {
         if (!shelfIsActive() || characterCleanupBusy) return;
         const alive = new Set((adapter.getCharacterSearch?.('')?.targets ?? []).map((target) => target.avatar));
-        const hinted = payload?.avatar ?? payload?.data?.avatar ?? null;
-        const deleted = [...snapshot.entries()]
-            .filter(([avatar]) => !alive.has(avatar) && (!hinted || avatar === hinted));
-        if (deleted.length) offerCharacterBookCleanup(deleted);
-    }, 60);
+        const offer = (avatars) => offerCharacterBookCleanup(avatars.map((avatar) => [avatar, snapshot.get(avatar)]));
+        if (hinted) {
+            // 有精确参数就不怕列表瞬时清空；列表没刷新完（被删角色仍在）时等它消失再问。
+            if (!alive.has(hinted) && snapshot.has(hinted)) offer([hinted]);
+            else if (++tries < 8) setTimeout(attempt, 250);
+            return;
+        }
+        // 宿主删角色后重建角色列表时会先清空数组再异步回填，
+        // 空列表是瞬时状态，不能据此把快照里所有角色都当成被删。
+        if (!alive.size) {
+            if (++tries < 8) setTimeout(attempt, 250);
+            return;
+        }
+        // 拿不到事件参数时靠差集：连续两次结果一致才认定，避免列表重建期间误判。
+        const missing = [...snapshot.keys()].filter((avatar) => !alive.has(avatar));
+        if (missing.length && previousMissing && previousMissing.join() === missing.join()) {
+            offer(missing);
+            return;
+        }
+        previousMissing = missing;
+        if (++tries < 8) setTimeout(attempt, 250);
+    };
+    setTimeout(attempt, 60);
 }
 
 async function offerCharacterBookCleanup(deleted) {
