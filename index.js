@@ -4951,6 +4951,14 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async deleteBook(name, { confirmed = false, silent = false } = {}) {
+            // 角色被删后编辑表单的 #character_world 可能仍指着这本书；原版 deleteWorldInfo
+            // 见状会走「保存当前角色」流程，对已不存在的角色报「角色不存在」甚至把角色写回磁盘。
+            // 无当前角色时先静默清掉残留值（不触发 change），有当前角色时保留原版解绑流程。
+            const characterWorld = document.getElementById('character_world');
+            if (characterWorld && characterWorld.value === name
+                && script.menu_type !== 'create' && !getChatContext().current) {
+                characterWorld.value = '';
+            }
             let accepted = false;
             await withNativeEditor(name, () => withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
                 title: '删除世界书', text: `确定删除「${name}」吗？此操作不能撤销。`, confirm: '删除', danger: true,
