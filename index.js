@@ -279,6 +279,7 @@ let root = null;
 let scope = null;
 let ui = null;
 let stopBindingWatch = null;
+let stopCharacterCleanupWatch = null;
 let initInFlight = null;
 let lifecycle = 0;
 
@@ -397,6 +398,35 @@ function pastelize(rgb) {
     return toHex([mix(r), mix(g), mix(b)]);
 }
 
+/** HEX → HSV（h: 0-360，s/v: 0-1），供取色弹窗的饱和度/明度滑条使用 */
+function hexToHsv(hex) {
+    const [r, g, b] = parseHex(hex).map((channel) => channel / 255);
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const delta = max - min;
+    let h = 0;
+    if (delta) {
+        if (max === r) h = ((g - b) / delta + (g < b ? 6 : 0)) / 6;
+        else if (max === g) h = ((b - r) / delta + 2) / 6;
+        else h = ((r - g) / delta + 4) / 6;
+    }
+    return [h * 360, max ? delta / max : 0, max];
+}
+
+function hsvToHex(h, s, v) {
+    const hue = ((h % 360) + 360) % 360;
+    const sat = clamp(s, 0, 1);
+    const val = clamp(v, 0, 1);
+    const c = val * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = val - c;
+    const table = [
+        [c, x, 0], [x, c, 0], [0, c, x], [0, x, c], [x, 0, c], [c, 0, x],
+    ];
+    const [r, g, b] = table[Math.floor(hue / 60) % 6];
+    return toHex([(r + m) * 255, (g + m) * 255, (b + m) * 255]);
+}
+
 /* ------------------------------------------------------------------ */
 /* 入口                                                                */
 /* ------------------------------------------------------------------ */
@@ -464,6 +494,7 @@ export function onDisable() {
 async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAdapter, preview }) {
     adapter = nextAdapter;
     state.bindings = new Map();
+    characterBookSnapshot = new Map();
     state.hasChat = false;
     state.hasCharacter = false;
     state.chatOnly = false;
@@ -519,6 +550,7 @@ function watchShelf() {
     };
     adapter.onBooksChanged?.(debounce(ifShelf(() => refreshBooks()), 160));
     stopBindingWatch = adapter.onBindingsChanged?.(ifShelf(refreshBindingStatus)) ?? null;
+    stopCharacterCleanupWatch = adapter.onCharacterDeleted?.(ifShelf(queueCharacterBookCleanup)) ?? null;
     adapter.onBookUpdated?.(ifShelf((name, data) => {
         if (!name) {
             refreshBooks();
@@ -574,7 +606,7 @@ function releaseShelfInterface() {
     scope?.classList.remove('wbv-active', 'wbv-reading');
     root?.remove();
     removeBackToShelfButton();
-    for (const cleanup of [releaseDrawerLock, stopBindingWatch, () => adapter?.dispose?.(), dismissPanelDialog]) {
+    for (const cleanup of [releaseDrawerLock, stopBindingWatch, stopCharacterCleanupWatch, () => adapter?.dispose?.(), dismissPanelDialog]) {
         try {
             cleanup?.();
         } catch (error) {
@@ -583,6 +615,7 @@ function releaseShelfInterface() {
     }
     releaseDrawerLock = null;
     stopBindingWatch = null;
+    stopCharacterCleanupWatch = null;
     dismissPanelDialog = null;
     clearTimeout(toastTimer);
     portal?.remove();
@@ -1094,6 +1127,7 @@ function readBindingState() {
         state.chatOnly = false;
         state.page = 0;
     }
+    snapshotCharacterBooks();
 }
 
 function refreshBindingStatus({ toggleChatFilter = false, refreshHistory = false } = {}) {
@@ -1132,6 +1166,37 @@ function booksInScope() {
 const searchKey = (value) => String(value ?? '').trim().toLowerCase();
 let chatBookSearch = null;
 
+// 角色 → 绑定世界书的快照。角色被删除后宿主会立刻把它移出角色列表，
+// 只有删除前的快照能回答「这个角色绑过哪些书」。
+let characterBookSnapshot = new Map();
+
+function snapshotCharacterBooks() {
+    const next = new Map();
+    const entryOf = (avatar, name) => {
+        if (!next.has(avatar)) next.set(avatar, { name, books: new Map() });
+        return next.get(avatar);
+    };
+    for (const binding of state.bindings.values()) {
+        for (const character of binding.characters) {
+            if (!character.avatar) continue;
+            const entry = entryOf(character.avatar, character.name);
+            const book = entry.books.get(binding.name) ?? { roleBook: false, chatBook: false };
+            book.roleBook = book.roleBook || Boolean(character.roleBook);
+            book.chatBook = book.chatBook || Boolean(character.chatBook);
+            entry.books.set(binding.name, book);
+        }
+    }
+    for (const [bookName, targets] of chatBookSearch?.books ?? []) {
+        for (const [avatar, character] of targets) {
+            const entry = entryOf(avatar, character.name);
+            const book = entry.books.get(bookName) ?? { roleBook: false, chatBook: false };
+            book.chatBook = true;
+            entry.books.set(bookName, book);
+        }
+    }
+    characterBookSnapshot = next;
+}
+
 function cancelChatBookSearch() {
     if (!chatBookSearch) return;
     clearTimeout(chatBookSearch.timer);
@@ -1169,11 +1234,122 @@ function queueChatBookSearch(force = false) {
         } finally {
             if (root && chatBookSearch === pending) {
                 pending.loading = false;
+                snapshotCharacterBooks();
                 renderShelfSelection();
                 if (state.reader.open) renderReaderHead();
             }
         }
     }, 230);
+}
+
+/* ------------------------------------------------------------------ */
+/* 删除角色后的世界书清理                                              */
+/* ------------------------------------------------------------------ */
+
+let characterCleanupBusy = false;
+
+function queueCharacterBookCleanup(payload) {
+    // 事件触发的瞬间先留住旧快照：宿主的绑定刷新（setTimeout 0）会重建快照，
+    // 被删角色会从中消失，差集必须用刷新前的这份。
+    const snapshot = characterBookSnapshot;
+    // 等宿主把角色移出列表、本轮绑定刷新完成后，再用快照差集找出被删角色。
+    setTimeout(() => {
+        if (!shelfIsActive() || characterCleanupBusy) return;
+        const alive = new Set((adapter.getCharacterSearch?.('')?.targets ?? []).map((target) => target.avatar));
+        const hinted = payload?.avatar ?? payload?.data?.avatar ?? null;
+        const deleted = [...snapshot.entries()]
+            .filter(([avatar]) => !alive.has(avatar) && (!hinted || avatar === hinted));
+        if (deleted.length) offerCharacterBookCleanup(deleted);
+    }, 60);
+}
+
+async function offerCharacterBookCleanup(deleted) {
+    for (const [avatar, entry] of deleted) {
+        characterBookSnapshot.delete(avatar);
+        const items = [];
+        for (const [name, flags] of entry.books) {
+            if (!state.books.some((book) => book.name === name)) continue;
+            const binding = bindingsFor(name);
+            const sharedByCharacter = binding.characters.some((character) => character.avatar !== avatar);
+            const sharedByChat = [...(chatBookSearch?.books.get(name)?.keys() ?? [])].some((other) => other !== avatar);
+            items.push({ name, ...flags, shared: sharedByCharacter || sharedByChat, global: binding.global });
+        }
+        if (!items.length) continue;
+        const selected = await characterBookCleanupDialog(entry.name, items);
+        if (!selected?.length || !shelfIsActive()) continue;
+        characterCleanupBusy = true;
+        let removed = 0;
+        let failed = 0;
+        try {
+            for (const name of selected) {
+                try {
+                    await adapter.deleteBook(name, { confirmed: true, silent: true });
+                    removed++;
+                } catch (error) {
+                    failed++;
+                    console.error('[WBV] 随角色删除世界书失败', name, error);
+                }
+            }
+        } finally {
+            characterCleanupBusy = false;
+        }
+        if (removed) await refreshBooks();
+        if (removed && failed) toast(`已删除 ${removed} 本世界书，${failed} 本删除失败`);
+        else if (removed) toast(`已随角色「${entry.name}」删除 ${removed} 本世界书`);
+        else if (failed) toast('世界书删除失败，请在书架重试');
+    }
+}
+
+function characterBookCleanupDialog(characterName, items) {
+    const { body, close, onDismiss } = openModal(`
+        <form class="wbv-book-cleanup-form">
+            <h3>要和世界书一起删除吗？</h3>
+            <p>角色「${esc(characterName)}」已删除。它曾绑定以下世界书，勾选要一起删除的：</p>
+            <div class="wbv-book-cleanup-list">
+                ${items.map((item, index) => `
+                    <label class="wbv-book-cleanup-item">
+                        <input type="checkbox" data-index="${index}" ${item.shared || item.global ? '' : 'checked'}>
+                        <span class="wbv-book-cleanup-name">${esc(item.name)}</span>
+                        <span class="wbv-book-cleanup-tags">
+                            ${item.roleBook ? '<em>角色书</em>' : ''}${item.chatBook ? '<em>聊天书</em>' : ''}
+                            ${item.shared ? '<em class="is-warn">仍被其他角色使用</em>' : ''}
+                            ${item.global ? '<em class="is-warn">全局启用中</em>' : ''}
+                        </span>
+                    </label>
+                `).join('')}
+            </div>
+            <p class="wbv-book-cleanup-note">未勾选的世界书会保留。共享的书删除后会影响其他角色，请谨慎勾选。</p>
+            <div class="wbv-modal-actions">
+                <button type="button" data-role="cleanup-cancel">保留世界书</button>
+                <button type="submit" class="primary is-danger" data-role="cleanup-ok">删除所选</button>
+            </div>
+        </form>
+    `);
+    const form = body.querySelector('form');
+    const ok = form.querySelector('[data-role="cleanup-ok"]');
+    const cancel = form.querySelector('[data-role="cleanup-cancel"]');
+    const boxes = [...form.querySelectorAll('input[type="checkbox"]')];
+    const sync = () => {
+        const count = boxes.filter((box) => box.checked).length;
+        ok.disabled = !count;
+        ok.textContent = count ? `删除所选（${count}）` : '删除所选';
+    };
+    for (const box of boxes) box.addEventListener('change', sync);
+    sync();
+    return new Promise((resolve) => {
+        const finish = (value) => {
+            close();
+            resolve(value);
+        };
+        onDismiss(() => finish(null));
+        cancel.addEventListener('click', () => finish(null));
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            if (ok.disabled) return;
+            finish(boxes.filter((box) => box.checked).map((box) => items[Number(box.dataset.index)].name));
+        });
+        cancel.focus({ preventScroll: true });
+    });
 }
 
 function currentList() {
@@ -3648,6 +3824,27 @@ async function editBookColor(name, trigger) {
                         maxlength="7" inputmode="text" autocomplete="off" spellcheck="false" aria-label="颜色编码">
                 </label>
                 <p class="wbv-color-error" data-role="color-error" role="alert" hidden>请输入有效的 HEX 编码，例如 #A1B2C3。</p>
+                <div class="wbv-color-sliders">
+                    <label class="wbv-color-slider">
+                        <span class="wbv-color-slider-name">饱和度<output data-role="sat-value">0%</output></span>
+                        <input type="range" min="0" max="100" step="1" value="0" data-role="color-sat" aria-label="饱和度">
+                    </label>
+                    <label class="wbv-color-slider">
+                        <span class="wbv-color-slider-name">明度<output data-role="val-value">0%</output></span>
+                        <input type="range" min="0" max="100" step="1" value="0" data-role="color-val" aria-label="明度">
+                    </label>
+                </div>
+                <div class="wbv-color-compare">
+                    <button type="button" class="wbv-color-sample" data-role="color-before"
+                        title="点击恢复换前颜色" aria-label="换前色样，点击恢复换前颜色">
+                        <span class="wbv-color-sample-swatch" style="--wbv-swatch:${esc(initialColor)}"></span>
+                        <span class="wbv-color-sample-text">换前色样<small>${esc(initialColor.toUpperCase())}</small></span>
+                    </button>
+                    <div class="wbv-color-sample">
+                        <span class="wbv-color-sample-swatch" data-role="color-after-swatch" style="--wbv-swatch:${esc(initialColor)}"></span>
+                        <span class="wbv-color-sample-text">换后色样<small data-role="color-after-code">${esc(initialColor.toUpperCase())}</small></span>
+                    </div>
+                </div>
             </div>
             <div data-role="color-scope" hidden>
                 <p>请选择要变色的部位。未勾选的部位保持原色。</p>
@@ -3680,7 +3877,36 @@ async function editBookColor(name, trigger) {
     const savePaletteButton = form.querySelector('[data-role="save-palette"]');
     const ok = form.querySelector('[data-role="color-confirm"]');
     const cancel = form.querySelector('[data-role="color-cancel"]');
+    const satInput = form.querySelector('[data-role="color-sat"]');
+    const valInput = form.querySelector('[data-role="color-val"]');
+    const satValue = form.querySelector('[data-role="sat-value"]');
+    const valValue = form.querySelector('[data-role="val-value"]');
+    const beforeButton = form.querySelector('[data-role="color-before"]');
+    const afterSwatch = form.querySelector('[data-role="color-after-swatch"]');
+    const afterCode = form.querySelector('[data-role="color-after-code"]');
     const { spine, cover } = form.elements;
+
+    // 滑条以 HSV 为准：纯色（s=0 或 v=0）的 HEX 会丢失色相，
+    // 单独记住色相，把饱和度/明度拖回来时颜色不会变成别的色相。
+    let hsv = hexToHsv(initialColor);
+
+    const paintColorUi = (color) => {
+        satInput.value = String(Math.round(hsv[1] * 100));
+        valInput.value = String(Math.round(hsv[2] * 100));
+        satValue.textContent = `${satInput.value}%`;
+        valValue.textContent = `${valInput.value}%`;
+        satInput.style.setProperty('--wbv-track-from', hsvToHex(hsv[0], 0, hsv[2]));
+        satInput.style.setProperty('--wbv-track-to', hsvToHex(hsv[0], 1, hsv[2]));
+        valInput.style.setProperty('--wbv-track-from', hsvToHex(hsv[0], hsv[1], 0));
+        valInput.style.setProperty('--wbv-track-to', hsvToHex(hsv[0], hsv[1], 1));
+        afterSwatch.style.setProperty('--wbv-swatch', color);
+        afterCode.textContent = color.toUpperCase();
+    };
+
+    const syncHsvFromColor = (color) => {
+        const [h, s, v] = hexToHsv(color);
+        hsv = [s === 0 || v === 0 ? hsv[0] : h, s, v];
+    };
 
     const renderSavedPalettes = () => {
         if (!state.palettes.length) {
@@ -3707,6 +3933,8 @@ async function editBookColor(name, trigger) {
         if (valid) {
             input.value = color;
             if (format) hexInput.value = color.toUpperCase();
+            syncHsvFromColor(color);
+            paintColorUi(color);
         }
         return color;
     };
@@ -3719,7 +3947,24 @@ async function editBookColor(name, trigger) {
         savePaletteButton.disabled = false;
         hexInput.setAttribute('aria-invalid', 'false');
         colorError.hidden = true;
+        syncHsvFromColor(color);
+        paintColorUi(color);
     };
+
+    const onSliderInput = () => {
+        hsv = [hsv[0], Number(satInput.value) / 100, Number(valInput.value) / 100];
+        const color = hsvToHex(hsv[0], hsv[1], hsv[2]);
+        input.value = color;
+        hexInput.value = color.toUpperCase();
+        savePaletteButton.disabled = false;
+        hexInput.setAttribute('aria-invalid', 'false');
+        colorError.hidden = true;
+        paintColorUi(color);
+    };
+    satInput.addEventListener('input', onSliderInput);
+    valInput.addEventListener('input', onSliderInput);
+    // 换后不满意时，点换前色样一键回到打开弹窗时的原色。
+    beforeButton.addEventListener('click', () => setColor(initialColor));
 
     const saveCurrentPalette = () => {
         const color = syncFromHex({ showError: true, format: true });
@@ -3792,7 +4037,7 @@ async function editBookColor(name, trigger) {
         body.addEventListener('keydown', (event) => {
             if (event.key === 'Tab') {
                 const fields = (scope.hidden
-                    ? [input, hexInput, savePaletteButton, ...paletteList.querySelectorAll('button'), cancel, ok]
+                    ? [input, hexInput, satInput, valInput, beforeButton, savePaletteButton, ...paletteList.querySelectorAll('button'), cancel, ok]
                     : [spine, cover, cancel, ok])
                     .filter((field) => !field.disabled && !field.hidden);
                 const first = fields[0];
@@ -4294,7 +4539,8 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             const dialog = confirm?.(header, text);
             if (!dialog) return await originalConfirm(header, text, options);
             if (!root || root !== mountedRoot) return POPUP_RESULT.CANCELLED;
-            const answer = await confirmDialog(dialog);
+            // auto：用户已在书架弹窗里确认过（如随角色批量删书），不再二次弹窗。
+            const answer = dialog.auto ? true : await confirmDialog(dialog);
             dialog.onAnswer?.(answer);
             return answer ? POPUP_RESULT.AFFIRMATIVE : POPUP_RESULT.NEGATIVE;
         };
@@ -4683,15 +4929,16 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             return copy;
         },
 
-        async deleteBook(name) {
+        async deleteBook(name, { confirmed = false, silent = false } = {}) {
             let accepted = false;
             await withNativeEditor(name, () => withShelfDialogs({ confirm: (header) => header === `Delete the World/Lorebook: "${name}"?` ? {
                 title: '删除世界书', text: `确定删除「${name}」吗？此操作不能撤销。`, confirm: '删除', danger: true,
+                auto: confirmed,
                 onAnswer: (answer) => { accepted = answer; },
             } : null }, () => runWorldAction('world_popup_delete')));
             if (!accepted) return;
             if (worldNames().includes(name)) throw new Error('世界书删除未完成');
-            toast(`已删除「${name}」`);
+            if (!silent) toast(`已删除「${name}」`);
         },
 
         async newEntry(name) {
@@ -4783,6 +5030,16 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!type || !script.eventSource?.on) return;
             script.eventSource.on(type, callback);
             cleanup.push(() => script.eventSource.removeListener?.(type, callback));
+        },
+
+        onCharacterDeleted(callback) {
+            const type = script.event_types?.CHARACTER_DELETED;
+            const source = script.eventSource;
+            if (!type || typeof source?.on !== 'function') return null;
+            source.on(type, callback);
+            const unsubscribe = () => source.removeListener?.(type, callback);
+            cleanup.push(unsubscribe);
+            return unsubscribe;
         },
 
         onThemeChanged(callback) {
