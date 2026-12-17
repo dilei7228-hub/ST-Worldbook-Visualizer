@@ -23,12 +23,16 @@ async function loadCompatibleModules() {
         import('../../../../scripts/i18n.js'),
         import('../../../../scripts/utils.js'),
     ]);
+    // 较旧宿主没有用户模块；当前 SillyTavern 按账号隔离本机的历史。
+    const user = await import('../../../../scripts/user.js').catch(() => null);
     const { Popup, POPUP_RESULT } = popup;
     const { getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename } = utils;
     return {
         script, worldInfo, Popup, POPUP_RESULT, getSanitizedFilename,
         equalsIgnoreCaseAndAccents, getCharaFilename,
         translate: i18n.translate, getTokenCountAsync: tokenizers.getTokenCountAsync,
+        getTokenizerModel: tokenizers.getTokenizerModel,
+        getAccountHandle: () => user?.currentUser?.handle || null,
     };
 }
 
