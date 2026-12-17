@@ -1518,16 +1518,16 @@ function wantedBookMetrics() {
 
 function bookTokenLabel(name) {
     const metrics = bookTokenMetrics.get(name);
-    if (metrics?.status === 'failed') return '总 Token（启用）：不可用';
-    return metrics?.status === 'ready' ? `总 Token（启用）：${metrics.total.toLocaleString('zh-CN')}` : '总 Token（启用）：计算中…';
+    if (metrics?.status === 'failed') return '总启用：不可用';
+    return metrics?.status === 'ready' ? `总启用：${metrics.total} token` : '总启用：计算中…';
 }
 
 function spineWidth(metrics) {
-    if (metrics?.count == null) return 25;
-    // 主体由条目数决定；启用正文的 Token 最多加厚 4px。
-    const entries = Math.min(29, 8 * Math.log2(1 + metrics.count / 5));
-    const tokens = Math.min(4, 0.85 * Math.log10(1 + (metrics.total ?? 0)));
-    return Math.round(19 + entries + tokens);
+    if (metrics?.count == null) return 23;
+    // 条目数仍决定主要厚度，但限制宽度，给每层两侧留出空间。
+    const entries = Math.min(17, 5 * Math.log2(1 + metrics.count / 5));
+    const tokens = Math.min(2, 0.45 * Math.log10(1 + (metrics.total ?? 0)));
+    return Math.round(18 + entries + tokens);
 }
 
 function paintBookMetrics(name) {
@@ -2518,8 +2518,8 @@ ${esc(entry.content || '')}</textarea>
                 </div>
             </div>
         </details>
+        <span class="wbv-ef-dirty-hint">有未保存的修改</span>
         <div class="wbv-ef-actions">
-            <span class="wbv-ef-dirty-hint">有未保存的修改</span>
             ${adapter.getEntryVersions ? `<button class="wbv-btn" type="button" data-act="entry-history" data-uid="${esc(uid)}" aria-haspopup="dialog">历史版本</button>` : ''}
             <button class="wbv-btn danger" type="button" data-act="delete-entry" data-uid="${esc(uid)}">删除条目</button>
             <button class="wbv-btn primary" type="button" data-act="save-entry" data-uid="${esc(uid)}">保存</button>
