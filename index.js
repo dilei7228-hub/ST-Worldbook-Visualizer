@@ -271,6 +271,7 @@ const state = {
         openUids: [],
         advancedUids: new Set(),
         drafts: new Map(),
+        tokenUids: new Set(),
     },
 };
 
@@ -551,13 +552,19 @@ function watchShelf() {
     adapter.onBooksChanged?.(debounce(ifShelf(() => refreshBooks()), 160));
     stopBindingWatch = adapter.onBindingsChanged?.(ifShelf(refreshBindingStatus)) ?? null;
     stopCharacterCleanupWatch = adapter.onCharacterDeleted?.(ifShelf(queueCharacterBookCleanup)) ?? null;
+    adapter.onTokenizerChanged?.(ifShelf(resetBookMetrics));
     adapter.onBookUpdated?.(ifShelf((name, data) => {
         if (!name) {
             refreshBooks();
             return;
         }
         // 新增、策略切换和批量更改先确认落盘，再更新可视化目录。
-        if (creatingEntries.has(name) || readerChanges.has(name)) return;
+        if (creatingEntries.has(name) || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+        if (data?.entries) {
+            // 宿主原版编辑器可能就地修改同一个对象；不要仅凭对象引用跳过更新。
+            bookTokenMetrics.delete(name);
+            rememberBookMetrics(name, data);
+        } else bookTokenMetrics.delete(name);
         if (state.selected === name) {
             state.selectedData = data || state.selectedData;
         }
@@ -601,6 +608,9 @@ function claimShelfInterface() {
 
 function releaseShelfInterface() {
     shelfSession++;
+    bookTokenMetrics.clear();
+    savedTextTokens.clear();
+    state.selectedData = null;
     state.selectedLoading = false;
     cancelChatBookSearch();
     scope?.classList.remove('wbv-active', 'wbv-reading');
@@ -1466,6 +1476,132 @@ function countEntries(data) {
     return data && data.entries ? Object.keys(data.entries).length : null;
 }
 
+/* 只处理当前书架页、选中的详情和打开的目录；不扫描整座书架。 */
+const bookTokenMetrics = new Map();
+const savedTextTokens = new Map();
+let runningBookMetrics = 0;
+
+function savedTokenCount(text) {
+    if (!text) return Promise.resolve(0);
+    if (savedTextTokens.has(text)) return savedTextTokens.get(text);
+    const count = adapter?.countTokens;
+    const promise = Promise.resolve().then(() => count?.(text)).then((value) => (
+        Number.isSafeInteger(value) && value >= 0 ? value : null
+    )).catch(() => null).then((value) => {
+        if (value === null && savedTextTokens.get(text) === promise) savedTextTokens.delete(text);
+        return value;
+    });
+    savedTextTokens.set(text, promise);
+    if (savedTextTokens.size > 1500) savedTextTokens.delete(savedTextTokens.keys().next().value);
+    return promise;
+}
+
+function rememberBookMetrics(name, data) {
+    if (!name || !data?.entries) return;
+    const previous = bookTokenMetrics.get(name);
+    if (previous?.data === data) return;
+    bookTokenMetrics.set(name, { data, count: countEntries(data), total: null, status: 'waiting' });
+}
+
+function wantedBookMetrics() {
+    const names = new Set();
+    if (!shelfIsActive()) return names;
+    if (state.reader.open && !state.reader.loading && state.reader.name) names.add(state.reader.name);
+    if (state.selected && !state.selectedLoading) names.add(state.selected);
+    if (state.mode === 'shelf' && !state.reader.open) {
+        for (const book of state.lastSlice || []) {
+            if (book.name !== state.selected || !state.selectedLoading) names.add(book.name);
+        }
+    }
+    return names;
+}
+
+function bookTokenLabel(name) {
+    const metrics = bookTokenMetrics.get(name);
+    if (metrics?.status === 'failed') return '总 Token（启用）：不可用';
+    return metrics?.status === 'ready' ? `总 Token（启用）：${metrics.total.toLocaleString('zh-CN')}` : '总 Token（启用）：计算中…';
+}
+
+function spineWidth(metrics) {
+    if (metrics?.count == null) return 25;
+    // 主体由条目数决定；启用正文的 Token 最多加厚 4px。
+    const entries = Math.min(29, 8 * Math.log2(1 + metrics.count / 5));
+    const tokens = Math.min(4, 0.85 * Math.log10(1 + (metrics.total ?? 0)));
+    return Math.round(19 + entries + tokens);
+}
+
+function paintBookMetrics(name) {
+    if (!shelfIsActive()) return;
+    for (const spine of refs.shelfZone.querySelectorAll('.wbv-spine')) {
+        if (spine.dataset.book === name) spine.style.setProperty('--w', `${spineWidth(bookTokenMetrics.get(name))}px`);
+    }
+    for (const node of root.querySelectorAll('[data-metric-book]')) {
+        if (node.dataset.metricBook === name) node.textContent = bookTokenLabel(name);
+    }
+}
+
+async function calculateBookMetrics(name, metrics) {
+    const active = () => bookTokenMetrics.get(name) === metrics && wantedBookMetrics().has(name);
+    try {
+        if (!metrics.data) {
+            const data = await adapter.openBook(name);
+            if (!active()) return;
+            if (!data?.entries) throw new Error('无法读取条目');
+            metrics.data = data;
+            metrics.count = countEntries(data);
+            paintBookMetrics(name);
+        }
+        let total = 0;
+        for (const entry of Object.values(metrics.data.entries)) {
+            if (!entry || entry.disable || typeof entry.content !== 'string' || !entry.content) continue;
+            if (!active()) return;
+            const result = await savedTokenCount(entry.content);
+            if (result === null) throw new Error('宿主 Token 计数不可用');
+            total += result;
+        }
+        if (!active()) return;
+        metrics.total = total;
+        metrics.status = 'ready';
+    } catch {
+        if (bookTokenMetrics.get(name) === metrics) metrics.status = 'failed';
+    } finally {
+        if (bookTokenMetrics.get(name) === metrics && metrics.status === 'running') metrics.status = 'waiting';
+        runningBookMetrics--;
+        paintBookMetrics(name);
+        queueBookMetrics();
+    }
+}
+
+function queueBookMetrics() {
+    const wanted = wantedBookMetrics();
+    if (bookTokenMetrics.size > 32) {
+        for (const name of bookTokenMetrics.keys()) {
+            if (bookTokenMetrics.size <= 32) break;
+            if (!wanted.has(name)) bookTokenMetrics.delete(name);
+        }
+    }
+    for (const name of wanted) {
+        if (runningBookMetrics >= 3) return;
+        const metrics = bookTokenMetrics.get(name) || { data: null, count: null, total: null, status: 'waiting' };
+        if (metrics.status !== 'waiting') continue;
+        bookTokenMetrics.set(name, metrics);
+        metrics.status = 'running';
+        runningBookMetrics++;
+        void calculateBookMetrics(name, metrics);
+    }
+}
+
+function resetBookMetrics() {
+    savedTextTokens.clear();
+    bookTokenMetrics.clear();
+    renderShelf();
+    if (state.reader.open) {
+        renderReaderHead();
+        refreshEntryTokenBadges();
+        for (const textarea of refs.tocList.querySelectorAll('textarea[data-field="content"]')) updateContentTokens(textarea);
+    }
+}
+
 async function refreshBooks({ loadSelected = false } = {}) {
     if (!shelfIsActive()) return;
     const session = shelfSession;
@@ -1478,6 +1614,8 @@ async function refreshBooks({ loadSelected = false } = {}) {
         return;
     }
 
+    const currentNames = new Set(books.map(({ name }) => name));
+    for (const name of bookTokenMetrics.keys()) if (!currentNames.has(name)) bookTokenMetrics.delete(name);
     const previous = state.selected;
     const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
@@ -1567,6 +1705,7 @@ async function selectBook(name, { keepReader = false } = {}) {
     const session = shelfSession;
     const changed = state.selected !== name;
     state.selected = name;
+    if (changed) state.selectedData = null;
     if (state.mode === 'grid') state.gridOpenedBook = name;
     state.page = pageOfBook(name);
     if (state.reader.open && !keepReader) {
@@ -1705,6 +1844,7 @@ function renderShelf() {
     refs.pagePrev.disabled = state.page <= 0;
     refs.pageNext.disabled = state.page >= pages - 1;
 
+    if (!state.selectedLoading) rememberBookMetrics(state.selected, state.selectedData);
     let content = '';
     if (!state.books.length) {
         content = '<div class="wbv-empty">还没有世界书。点「创建」新建一本，或点「导入」放进第一本书。</div>';
@@ -1732,12 +1872,13 @@ function renderShelf() {
     const showDetail = !state.sorting && (!state.query.trim() || list.some(({ name }) => name === state.selected));
     refs.shelfZone.innerHTML = content + (showDetail ? detailHtml(slice) : '');
     renderSortControls(list);
+    queueBookMetrics();
 }
 
 function spineBookHtml(book, slice) {
     const seed = hashString(book.name);
     const height = 108 + (seed % 42);
-    const width = 25 + ((seed >> 3) % 10);
+    const width = spineWidth(bookTokenMetrics.get(book.name));
     const palette = paletteOf(book.name, slice);
     const active = state.selected === book.name ? 'is-active' : '';
     return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
@@ -1795,6 +1936,7 @@ function detailHtml(slice) {
                 </span>
                 <span>·</span>
                 <span>${state.selectedLoading ? '读取中...' : count === null ? '暂无内容' : `${count} 条目`}</span>
+                ${!state.selectedLoading ? `<span>·</span><span data-metric-book="${esc(name)}" title="仅统计已启用条目的已保存正文，不是当前对话实际注入量">${esc(bookTokenLabel(name))}</span>` : ''}
             </div>
             ${summary.characters || summary.chat ? `<div class="wbv-binding-details">
                 ${summary.characters ? `<div>${esc(summary.characters)}</div>` : ''}
@@ -1973,8 +2115,19 @@ function renderReaderHead() {
     if (refs.readerMeta) {
         const parts = [summary.modes];
         if (state.reader.loading) parts.push('读取中...');
-        else if (count !== null) parts.push(`${count} 条目`);
+        else {
+            rememberBookMetrics(name, data);
+            if (count !== null) parts.push(`${count} 条目`);
+        }
         refs.readerMeta.textContent = parts.join(' · ');
+        if (!state.reader.loading) {
+            const tokenInfo = document.createElement('span');
+            tokenInfo.dataset.metricBook = name;
+            tokenInfo.title = '仅统计已启用条目的已保存正文，不是当前对话实际注入量';
+            tokenInfo.textContent = bookTokenLabel(name);
+            refs.readerMeta.append(' · ', tokenInfo);
+            queueBookMetrics();
+        }
         if (refs.readerName) {
             refs.readerName.title = [name, ...parts, summary.characters, summary.chat].filter(Boolean).join('\n');
         }
@@ -2089,6 +2242,7 @@ function renderTocList() {
     ].join('');
 
     restoreDirtyEditors();
+    refreshEntryTokenBadges();
     for (const textarea of refs.tocList.querySelectorAll('textarea[data-field="content"]')) {
         bindContentEditor(textarea);
     }
@@ -2211,7 +2365,6 @@ function tocRowHtml(entry, groupMap) {
     const [symbol, strategy] = entry.constant ? ['🔵', '蓝灯 · 常驻'] : entry.vectorized ? ['🔗', '向量检索'] : ['🟢', '绿灯 · 关键词'];
     const nextLight = entry.constant ? '绿灯' : '蓝灯';
     const main = `<span class="wbv-toc-main">
-        <span class="wbv-toc-dot"></span>
         <span class="wbv-toc-text">
             <span class="wbv-toc-name">${esc(title)}</span>
             <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
@@ -2221,11 +2374,13 @@ function tocRowHtml(entry, groupMap) {
         const selected = state.reader.batchUids.has(String(entry.uid));
         const busy = readerChanges.has(state.reader.name);
         return `<div class="wbv-toc-row ${off} ${selected ? 'is-batch-selected' : ''}">
+            ${entryTokenButton(entry, title)}
             <label class="wbv-toc-check"><input type="checkbox" data-role="batch-entry" data-uid="${esc(entry.uid)}" aria-label="选择 ${esc(title)}" ${selected ? 'checked' : ''} ${busy ? 'disabled' : ''}>${main}</label>
             <span class="wbv-toc-light" role="img" aria-label="${strategy}" title="${strategy}">${symbol}</span>
         </div>`;
     }
     return `<div class="wbv-toc-row ${off} ${opened ? 'is-open' : ''}" data-act="toggle-editor" data-uid="${esc(entry.uid)}" role="button" tabindex="0" title="点击就地展开编辑">
+        ${entryTokenButton(entry, title)}
         ${main}
         <button class="wbv-toc-light" type="button" data-act="toggle-light" data-uid="${esc(entry.uid)}" title="${strategy}；点击切换为${nextLight}" aria-label="${esc(`${title}：${strategy}；点击切换为${nextLight}`)}">${symbol}</button>
         <button class="wbv-toc-switch" type="button" data-act="toggle-entry" data-uid="${esc(entry.uid)}" title="${entry.disable ? '启用条目' : '关闭条目'}" aria-label="切换条目"></button>
@@ -2365,6 +2520,7 @@ ${esc(entry.content || '')}</textarea>
         </details>
         <div class="wbv-ef-actions">
             <span class="wbv-ef-dirty-hint">有未保存的修改</span>
+            ${adapter.getEntryVersions ? `<button class="wbv-btn" type="button" data-act="entry-history" data-uid="${esc(uid)}" aria-haspopup="dialog">历史版本</button>` : ''}
             <button class="wbv-btn danger" type="button" data-act="delete-entry" data-uid="${esc(uid)}">删除条目</button>
             <button class="wbv-btn primary" type="button" data-act="save-entry" data-uid="${esc(uid)}">保存</button>
         </div>
@@ -2451,6 +2607,41 @@ async function onRootClick(event) {
         } else {
             await selectBook(bookEl.dataset.book);
         }
+    }
+}
+
+function entryTokenButton(entry, title) {
+    const open = state.reader.tokenUids.has(String(entry.uid));
+    return `<button class="wbv-toc-token" type="button" data-act="entry-tokens" data-uid="${esc(entry.uid)}"
+        aria-expanded="${open}" aria-label="${esc(`${title}：显示或隐藏正文 Token`)}" title="查看已保存正文的 Token">
+        <span class="wbv-toc-dot" aria-hidden="true"></span>
+        <span data-role="entry-token-value" role="status" ${open ? '' : 'hidden'}></span>
+    </button>`;
+}
+
+const badgeRequests = new WeakMap();
+
+function paintEntryTokenBadge(button) {
+    const badge = button.querySelector('[data-role="entry-token-value"]');
+    const open = state.reader.tokenUids.has(button.dataset.uid);
+    button.setAttribute('aria-expanded', String(open));
+    badge.hidden = !open;
+    const request = {};
+    badgeRequests.set(button, request);
+    badge.textContent = '';
+    if (!open) return;
+    badge.textContent = '…';
+    const entry = state.reader.data?.entries?.[button.dataset.uid];
+    const text = typeof entry?.content === 'string' ? entry.content : '';
+    void savedTokenCount(text).then((count) => {
+        if (!button.isConnected || badgeRequests.get(button) !== request) return;
+        badge.textContent = count === null ? '不可用' : `${count.toLocaleString('zh-CN')} Token`;
+    });
+}
+
+function refreshEntryTokenBadges() {
+    for (const button of refs.tocList?.querySelectorAll('[data-act="entry-tokens"]') || []) {
+        if (state.reader.tokenUids.has(button.dataset.uid)) paintEntryTokenBadge(button);
     }
 }
 
@@ -2723,7 +2914,7 @@ async function handleAction(action, el) {
             await enterReader(state.selected);
             return;
         case 'back':
-            if (!readerChanges.has(state.reader.name)) exitReader();
+            if (!readerChanges.has(state.reader.name) && !otherReaderWrites.has(state.reader.name)) exitReader();
             return;
         case 'reader-refresh':
             if (!readerChanges.has(state.reader.name) && !otherReaderWrites.has(state.reader.name) && !state.reader.loading) await refreshReader();
@@ -2756,6 +2947,14 @@ async function handleAction(action, el) {
             if (entry && !state.reader.batchMode) await applyReaderChange([uid], entry.constant ? 'green' : 'blue');
             return;
         }
+        case 'entry-tokens': {
+            if (uid === undefined) return;
+            const expanded = state.reader.tokenUids;
+            if (expanded.has(uid)) expanded.delete(uid);
+            else expanded.add(uid);
+            paintEntryTokenBadge(el);
+            return;
+        }
         case 'toggle-editor': {
             if (uid === undefined) return;
             const list = state.reader.openUids;
@@ -2769,6 +2968,9 @@ async function handleAction(action, el) {
             }
             return;
         }
+        case 'entry-history':
+            await openEntryHistory(uid);
+            return;
         case 'save-entry':
             await runOtherReaderWrite(() => saveEntryFromCard(uid, el));
             return;
@@ -2967,7 +3169,7 @@ async function runBulkReaderTask(operation, errorMessage) {
         await operation({ name, isCurrent, currentAdapter: adapter });
     } catch (error) {
         console.error('[WBV] 目录批量操作失败', error);
-        if (isCurrent()) toast(errorMessage);
+        if (isCurrent()) toast(error instanceof EntryHistoryError ? error.message : errorMessage);
     } finally {
         readerChanges.delete(name);
         if (isCurrent()) {
@@ -3137,7 +3339,7 @@ async function applyReaderChange(uids, change, { batch = false } = {}) {
         else if (!updatedUids.length) toast('条目已不存在');
     } catch (error) {
         console.error('[WBV] 条目更改失败', error);
-        if (root === mountedRoot) toast('未能确认保存，请刷新目录后重试');
+        if (root === mountedRoot) toast(error instanceof EntryHistoryError ? error.message : '未能确认保存，请刷新目录后重试');
     } finally {
         readerChanges.delete(name);
         if (sameReader()) {
@@ -3207,6 +3409,7 @@ async function enterReader(name) {
     const session = ++state.reader.session;
     state.reader.open = true;
     state.reader.name = name;
+    state.reader.tokenUids.clear();
     state.reader.query = '';
     state.reader.group = null;
     state.reader.openUids = [];
@@ -3240,6 +3443,7 @@ function exitReader({ silent = false } = {}) {
     resetBatchMode();
     state.reader.open = false;
     state.reader.name = null;
+    state.reader.tokenUids.clear();
     state.reader.data = null;
     state.reader.openUids = [];
     state.reader.advancedUids.clear();
@@ -3251,11 +3455,113 @@ function exitReader({ silent = false } = {}) {
     if (!silent) toast('回到书架');
 }
 
+async function openEntryHistory(uid) {
+    const { name, session } = state.reader;
+    if (!name || uid === undefined || readerChanges.has(name) || otherReaderWrites.has(name) || !adapter.getEntryVersions) return;
+    const currentAdapter = adapter;
+    const isCurrent = () => shelfIsActive() && state.reader.open && state.reader.session === session && state.reader.name === name;
+    let result;
+    try {
+        result = await currentAdapter.getEntryVersions(name, uid);
+    } catch (error) {
+        if (isCurrent()) toast(error instanceof EntryHistoryError ? error.message : '无法读取当前条目版本');
+        return;
+    }
+    if (!isCurrent() || !result || dismissPanelDialog) return;
+    const { current, versions } = result;
+    const snapshots = [...versions].reverse();
+    const { body, close } = openModal(`
+        <h3>条目历史版本</h3>
+        <p>${esc(entryTitle(current.entry))} · 每条最多保留 ${ENTRY_HISTORY_LIMIT} 个本机快照，不随世界书导出。</p>
+        ${snapshots.length ? `<div class="wbv-history-selects">
+            <label>旧版本<select data-role="history-before"></select></label>
+            <label>对比版本<select data-role="history-after"></select></label>
+        </div><div class="wbv-history-diff" data-role="history-diff" tabindex="0" aria-label="条目版本差异"></div>
+        <p data-role="history-status" role="status" hidden></p>` : '<p>没有可用的历史。在书架保存一次实际修改后，这里会显示修改前的版本。</p>'}
+        <div class="wbv-modal-actions">
+            <button type="button" data-role="history-close">关闭</button>
+            ${snapshots.length ? '<button type="button" class="primary" data-role="history-restore">还原左侧版本</button>' : ''}
+        </div>
+    `, 'wbv-modal-history');
+    body.querySelector('[data-role="history-close"]').addEventListener('click', close);
+    if (!snapshots.length) return;
+    const first = body.querySelector('[data-role="history-before"]');
+    const second = body.querySelector('[data-role="history-after"]');
+    const diff = body.querySelector('[data-role="history-diff"]');
+    const restore = body.querySelector('[data-role="history-restore"]');
+    const status = body.querySelector('[data-role="history-status"]');
+    const label = (item, index) => `版本 ${snapshots.length - index} · ${new Date(item.time).toLocaleString('zh-CN')} · ${HISTORY_REASONS[item.reason] || '修改'}前`;
+    for (const [index, snapshot] of snapshots.entries()) {
+        first.add(new Option(label(snapshot, index), String(index)));
+        second.add(new Option(label(snapshot, index), String(index)));
+    }
+    second.add(new Option('当前已保存版本', 'current'), 0);
+    second.value = 'current';
+    const setStatus = (message = '') => { status.textContent = message; status.hidden = !message; };
+    const renderDiff = () => {
+        const before = snapshots[Number(first.value)].data;
+        const after = second.value === 'current' ? current : snapshots[Number(second.value)].data;
+        diff.innerHTML = entryDiffHtml(before, after);
+        diff.scrollTop = 0;
+        restore.disabled = sameEntryValue(before, current);
+        setStatus();
+    };
+    let confirming = false;
+    const onVersionChange = () => {
+        confirming = false;
+        restore.textContent = '还原左侧版本';
+        renderDiff();
+    };
+    first.addEventListener('change', onVersionChange);
+    second.addEventListener('change', onVersionChange);
+    renderDiff();
+    restore.addEventListener('click', async () => {
+        if (!isCurrent() || readerChanges.has(name) || otherReaderWrites.has(name) || restore.disabled) return;
+        snapshotDirtyEditors();
+        if (state.reader.drafts.has(uid)) return setStatus('这条还有未保存的修改。请关闭窗口，先保存后再还原。');
+        if (!confirming) {
+            confirming = true;
+            restore.textContent = '确认还原';
+            setStatus('还原会替换该条目当前的已保存内容。当前版本也会先存入历史。');
+            return;
+        }
+        const target = snapshots[Number(first.value)].data;
+        restore.disabled = first.disabled = second.disabled = true;
+        try {
+            await runOtherReaderWrite(async () => {
+                const data = await currentAdapter.restoreEntry(name, uid, current, target);
+                if (!data) {
+                    setStatus('条目已在别处发生变化，请关闭窗口后重新打开历史。');
+                    return;
+                }
+                if (!isCurrent()) return;
+                close();
+                state.reader.data = data;
+                if (state.selected === name) state.selectedData = data;
+                renderTocList();
+                renderReaderHead();
+                renderShelf();
+                refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"] [data-act="entry-history"]`)?.focus({ preventScroll: true });
+                toast('已还原条目；还原前的版本已保存');
+            });
+        } catch (error) {
+            setStatus(error instanceof EntryHistoryError ? error.message : '还原未确认，请刷新目录后重试。');
+        } finally {
+            if (body.isConnected) {
+                first.disabled = second.disabled = restore.disabled = false;
+                confirming = false;
+                restore.textContent = '还原左侧版本';
+            }
+        }
+    });
+}
+
 async function refreshReader({ silent = false } = {}) {
     const { name, session } = state.reader;
     if (!name || !shelfIsActive()) return;
     const isCurrent = () => shelfIsActive() && state.reader.session === session;
     state.reader.loading = true;
+    bookTokenMetrics.delete(name);
     renderReader();
     try {
         let data = await adapter.refreshBook?.(name);
@@ -3298,7 +3604,7 @@ async function saveEntryFromCard(uid, el) {
         toast('已保存');
     } catch (error) {
         console.error('[WBV] 保存条目失败', error);
-        toast('保存失败，请重试');
+        toast(error instanceof EntryHistoryError ? error.message : '保存失败，请重试');
     }
 }
 
@@ -3403,7 +3709,7 @@ async function toggleEntry(uid) {
         renderTop();
     } catch (error) {
         console.error('[WBV] 切换条目失败', error);
-        toast('切换失败，请重试');
+        toast(error instanceof EntryHistoryError ? error.message : '切换失败，请重试');
     }
 }
 
@@ -4380,10 +4686,199 @@ function toast(message) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 条目历史：仅保存在本机 IndexedDB，不写入世界书文件。                  */
+/* ------------------------------------------------------------------ */
+
+const ENTRY_HISTORY_LIMIT = 30;
+const HISTORY_REASONS = { edit: '保存条目', toggle: '切换启用', batch: '修改状态或策略', replace: '批量替换', restore: '还原版本' };
+
+class EntryHistoryError extends Error {}
+
+function withEntryHistory(account, mode, operation) {
+    return new Promise((resolve, reject) => {
+        const failure = (error) => {
+            console.warn('[WBV] 条目历史存储不可用', error);
+            reject(new EntryHistoryError('无法访问本机条目历史，请检查浏览器存储后重试'));
+        };
+        let open;
+        try {
+            open = globalThis.indexedDB.open(`wbv-entry-history:${account || 'default-user'}`, 1);
+        } catch (error) {
+            failure(error);
+            return;
+        }
+        open.onupgradeneeded = () => {
+            const store = open.result.createObjectStore('entries', { keyPath: ['book', 'uid'] });
+            store.createIndex('book', 'book');
+        };
+        open.onerror = () => failure(open.error);
+        open.onblocked = () => failure('数据库升级被另一标签页占用');
+        open.onsuccess = () => {
+            const db = open.result;
+            let result;
+            try {
+                const transaction = db.transaction('entries', mode);
+                transaction.oncomplete = () => { db.close(); resolve(result); };
+                transaction.onabort = () => { db.close(); failure(transaction.error); };
+                operation(transaction.objectStore('entries'), (value) => { result = value; });
+            } catch (error) {
+                db.close();
+                failure(error);
+            }
+        };
+    });
+}
+
+function comparableEntry(value) {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(comparableEntry);
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, comparableEntry(value[key])]));
+}
+
+function sameEntryValue(before, after) {
+    return before === after || JSON.stringify(comparableEntry(before)) === JSON.stringify(comparableEntry(after));
+}
+
+function originalEntryPosition(data, uid) {
+    const originals = data.originalData?.entries;
+    const index = Array.isArray(originals) ? originals.findIndex((item) => item && String(item.uid ?? item.id) === String(uid)) : -1;
+    return { originals, index };
+}
+
+function syncOriginalEntryPatch(data, uid, changes) {
+    const { originals, index } = originalEntryPosition(data, uid);
+    if (index < 0) return;
+    const original = originals[index];
+    const core = { key: 'keys', keysecondary: 'secondary_keys', order: 'insertion_order', disable: 'enabled',
+        content: 'content', comment: 'comment', constant: 'constant', selective: 'selective', selectiveLogic: 'selectiveLogic' };
+    for (const [field, value] of changes) {
+        if (Object.hasOwn(core, field)) original[core[field]] = field === 'disable' ? !value : structuredClone(value);
+        else {
+            if (field === 'position') original.position = value === 0 ? 'before_char' : 'after_char';
+            original.extensions ??= {};
+            const key = field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+            original.extensions[key] = structuredClone(value);
+        }
+    }
+}
+
+function entryVersionData(data, uid) {
+    const entry = data?.entries && Object.hasOwn(data.entries, uid) ? data.entries[uid] : null;
+    if (!entry) return null;
+    const { originals, index } = originalEntryPosition(data, uid);
+    return { entry, original: index === -1 ? null : originals[index] };
+}
+
+function linkedEntryVersions(record, current) {
+    // 原版未被监控；若 UID 被重用或被原版改成不认识的内容，不把旧历史接到当前条目上。
+    return record?.anchors?.some((anchor) => sameEntryValue(anchor, current)) ? record.versions : [];
+}
+
+function recordEntryVersions(account, book, before, after, uids, reason) {
+    const changes = [...new Set(uids.map(String))].flatMap((uid) => {
+        const previous = entryVersionData(before, uid);
+        const next = entryVersionData(after, uid);
+        return previous && next && !sameEntryValue(previous, next) ? [{ uid, previous, next }] : [];
+    });
+    if (!changes.length) return Promise.resolve();
+    const time = Date.now();
+    return withEntryHistory(account, 'readwrite', (store) => {
+        for (const { uid, previous, next } of changes) {
+            const request = store.get([book, uid]);
+            request.onsuccess = () => {
+                const versions = linkedEntryVersions(request.result, previous);
+                const latest = versions.at(-1);
+                // 若宿主保存失败后重试，不重复记录相同的上一个完整版本。
+                const history = latest && sameEntryValue(latest.data, previous)
+                    ? versions : [...versions, { time, reason, data: previous }].slice(-ENTRY_HISTORY_LIMIT);
+                store.put({ book, uid, versions: history, anchors: [next, previous] });
+            };
+        }
+    });
+}
+
+function readEntryVersions(account, book, uid, current) {
+    return withEntryHistory(account, 'readonly', (store, result) => {
+        const request = store.get([book, String(uid)]);
+        request.onsuccess = () => result(linkedEntryVersions(request.result, current));
+    });
+}
+
+function forgetEntryVersions(account, book, uids) {
+    return withEntryHistory(account, 'readwrite', (store) => {
+        for (const uid of uids) store.delete([book, String(uid)]);
+    });
+}
+
+function updateEntryHistoryBook(account, book, newName = null) {
+    return withEntryHistory(account, 'readwrite', (store) => {
+        const request = store.index('book').getAll(book);
+        request.onsuccess = () => {
+            for (const record of request.result) {
+                if (newName !== null) store.put({ ...record, book: newName });
+                store.delete([book, record.uid]);
+            }
+        };
+    });
+}
+
+function entryLineDiff(before, after) {
+    const left = before.split(/\r\n|\n|\r/);
+    const right = after.split(/\r\n|\n|\r/);
+    // 对很长的正文仅比较首尾之间的改动块，避免 LCS 的二次开销。
+    let start = 0;
+    let end = 0;
+    while (start < Math.min(left.length, right.length) && left[start] === right[start]) start++;
+    while (end < Math.min(left.length, right.length) - start && left.at(-1 - end) === right.at(-1 - end)) end++;
+    const a = left.slice(start, left.length - end);
+    const b = right.slice(start, right.length - end);
+    let lines = [];
+    if ((a.length + 1) * (b.length + 1) > 120_000) {
+        lines = [...a.map((line) => ['-', line]), ...b.map((line) => ['+', line])];
+    } else {
+        const width = b.length + 1;
+        const lengths = new Uint32Array((a.length + 1) * width);
+        for (let i = a.length - 1; i >= 0; i--) {
+            for (let j = b.length - 1; j >= 0; j--) {
+                lengths[i * width + j] = a[i] === b[j] ? 1 + lengths[(i + 1) * width + j + 1]
+                    : Math.max(lengths[(i + 1) * width + j], lengths[i * width + j + 1]);
+            }
+        }
+        let i = 0;
+        let j = 0;
+        while (i < a.length || j < b.length) {
+            if (i < a.length && j < b.length && a[i] === b[j]) { lines.push([' ', a[i++]]); j++; }
+            else if (j === b.length || (i < a.length && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])) lines.push(['-', a[i++]]);
+            else lines.push(['+', b[j++]]);
+        }
+    }
+    const first = start ? [['…', `前 ${start} 行未变`]] : [];
+    const last = end ? [['…', `后 ${end} 行未变`]] : [];
+    if (!lines.length && before !== after) lines.push(['…', '换行格式发生变化']);
+    return [...first, ...lines, ...last];
+}
+
+function entryDiffHtml(before, after) {
+    const fields = Object.keys({ ...before.entry, ...after.entry });
+    const summaries = [];
+    for (const key of fields) {
+        const left = before.entry[key];
+        const right = after.entry[key];
+        if (sameEntryValue(left, right)) continue;
+        const asText = (value) => key === 'content' && typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '（无此字段）';
+        const lines = entryLineDiff(asText(left), asText(right));
+        const shown = lines.length > 600 ? [...lines.slice(0, 300), ['…', '仅预览首尾差异；还原会使用完整快照'], ...lines.slice(-300)] : lines;
+        summaries.push(`<section><h4>${esc(key === 'content' ? '正文' : key === 'comment' ? '标题' : key)}</h4><pre>${shown.map(([kind, line]) => `<span class="wbv-diff-${kind === '+' ? 'add' : kind === '-' ? 'remove' : 'context'}">${kind} ${esc(line.length > 8000 ? `${line.slice(0, 8000)}…（预览已截断）` : line)}</span>`).join('')}</pre></section>`);
+    }
+    if (!sameEntryValue(before.original, after.original)) summaries.push('<p>导入格式中的原始条目数据也不同；还原时会一并恢复。</p>');
+    return summaries.join('') || '<p>这两个版本没有差异。</p>';
+}
+
+/* ------------------------------------------------------------------ */
 /* 两端共用的原版世界书接口                                            */
 /* ------------------------------------------------------------------ */
 
-function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, loadCharacterChatBooks }) {
+function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, getTokenizerModel, getAccountHandle, loadCharacterChatBooks }) {
     let observer = null;
     let drawerObserver = null;
     const cleanup = [];
@@ -4663,9 +5158,64 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         return saved;
     }
 
+    const account = () => getAccountHandle?.() ?? 'default-user';
+    const historyBeforeSave = (name, before, after, uids, reason) => recordEntryVersions(account(), name, before, after, uids, reason);
+    const historyCleanupError = () => { if (shelfIsActive()) toast('世界书已更新，但本机历史未能整理'); };
+    const cleanHistory = (name, target) => updateEntryHistoryBook(account(), name, target).catch(historyCleanupError);
+    const cleanUids = (name, uids) => forgetEntryVersions(account(), name, uids).catch(historyCleanupError);
+
     const adapter = {
         countTokens: getTokenCountAsync,
+        getAccountHandle,
+        onTokenizerChanged(callback) {
+            const source = script.eventSource;
+            const types = script.event_types || {};
+            const signature = () => {
+                const context = globalThis.SillyTavern?.getContext?.();
+                return JSON.stringify([script.main_api, script.online_status, context?.powerUserSettings?.tokenizer,
+                    getTokenizerModel?.()]);
+            };
+            let previous;
+            try { previous = signature(); } catch { /* 部分旧版宿主初始化时还未选定模型 */ }
+            const changed = () => {
+                let next;
+                try { next = signature(); } catch { /* 无法识别配置时直接刷新 */ }
+                if (next !== undefined && next === previous) return;
+                previous = next;
+                callback();
+            };
+            const events = new Set([types.SETTINGS_UPDATED, types.MAIN_API_CHANGED,
+                types.CHATCOMPLETION_MODEL_CHANGED, types.CHATCOMPLETION_SOURCE_CHANGED, types.TEXT_COMPLETION_SETTINGS_READY,
+                types.ONLINE_STATUS_CHANGED].filter(Boolean));
+            for (const type of events) source?.on?.(type, changed);
+            cleanup.push(() => { for (const type of events) source?.removeListener?.(type, changed); });
+        },
         readBook,
+
+        async getEntryVersions(name, uid) {
+            const data = await readBook(name);
+            const current = entryVersionData(data, uid);
+            return current && { current, versions: await readEntryVersions(account(), name, uid, current) };
+        },
+
+        async restoreEntry(name, uid, expected, target) {
+            const current = await readBook(name);
+            if (!sameEntryValue(entryVersionData(current, uid), expected)) return null;
+            if (sameEntryValue(expected, target)) return current;
+            const data = structuredClone(current);
+            data.entries[uid] = structuredClone(target.entry);
+            const { originals, index } = originalEntryPosition(data, uid);
+            if (target.original !== null) {
+                if (index >= 0) originals[index] = structuredClone(target.original);
+                else {
+                    data.originalData ??= {};
+                    data.originalData.entries ??= [];
+                    data.originalData.entries.push(structuredClone(target.original));
+                }
+            } else if (index >= 0) originals.splice(index, 1);
+            await historyBeforeSave(name, current, data, [uid], 'restore');
+            return await saveAndVerifyBook(name, data, (saved) => sameEntryValue(entryVersionData(saved, uid), target));
+        },
 
         async replaceText(name, { find, value, includeTitles, plan }) {
             const current = await readBook(name);
@@ -4675,11 +5225,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             for (const { uid, after } of latest.changes) {
                 const entry = data.entries[uid];
                 Object.assign(entry, after);
-                const original = Array.isArray(data.originalData?.entries)
-                    ? data.originalData.entries.find((item) => item && String(item.uid ?? item.id) === uid)
-                    : null;
-                if (original) Object.assign(original, after);
+                syncOriginalEntryPatch(data, uid, Object.entries(after));
             }
+            await historyBeforeSave(name, current, data, latest.changes.map(({ uid }) => uid), 'replace');
             return await saveAndVerifyBook(name, data, (saved) => latest.changes.every(({ uid, after }) =>
                 Object.entries(after).every(([field, value]) => saved.entries[uid]?.[field] === value)));
         },
@@ -4711,8 +5259,11 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 }
                 copied.push({ sourceUid, uid: String(newUid) });
             }
-            if (copied.length) await saveAndVerifyBook(target, data, (saved) => copied.every(({ uid }) =>
-                JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
+            if (copied.length) {
+                await saveAndVerifyBook(target, data, (saved) => copied.every(({ uid }) =>
+                    JSON.stringify(saved.entries[uid]) === JSON.stringify(data.entries[uid])));
+                await cleanUids(target, copied.map(({ uid }) => uid));
+            }
             return copied;
         },
 
@@ -4755,6 +5306,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             }
             await saveAndVerifyBook(name, remaining, (saved) => moved.every(({ sourceUid }) =>
                 !Object.hasOwn(saved.entries || {}, sourceUid)));
+            await cleanUids(target, moved.map(({ uid }) => uid));
             return { moved, sourceData: remaining };
         },
 
@@ -4806,66 +5358,50 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async toggleEntry(name, uid) {
-            const current = await worldInfo.loadWorldInfo(name);
-            if (!current?.entries?.[uid]) return current;
+            const current = await readBook(name);
+            if (!entryVersionData(current, uid)) return current;
             const data = structuredClone(current);
             const entry = data.entries[uid];
             entry.disable = !entry.disable;
-            worldInfo.setWIOriginalDataValue?.(data, entry.uid ?? uid, 'enabled', !entry.disable);
-            return await saveAndVerifyBook(name, data, (saved) => saved.entries[uid]?.disable === entry.disable);
+            syncOriginalEntryPatch(data, uid, [['disable', entry.disable]]);
+            await historyBeforeSave(name, current, data, [uid], 'toggle');
+            return await saveAndVerifyBook(name, data, (saved) => sameEntryValue(entryVersionData(saved, uid), entryVersionData(data, uid)));
         },
 
         async updateEntries(name, uids, patch) {
-            const current = await worldInfo.loadWorldInfo(name);
-            if (!current?.entries) throw new Error('无法读取世界书条目');
+            const current = await readBook(name);
             const data = structuredClone(current);
             const updatedUids = [];
+            const changedUids = [];
             const fields = Object.entries(patch);
-            let changed = false;
             for (const uid of new Set(uids)) {
-                if (!Object.hasOwn(data.entries, uid) || !data.entries[uid]) continue;
+                if (!entryVersionData(data, uid)) continue;
                 const entry = data.entries[uid];
                 updatedUids.push(uid);
-                if (fields.some(([field, value]) => entry[field] !== value)) changed = true;
+                if (fields.every(([field, value]) => sameEntryValue(entry[field], value))) continue;
+                changedUids.push(uid);
                 Object.assign(entry, patch);
-                for (const [field, value] of fields) {
-                    const [key, originalValue] = field === 'disable' ? ['enabled', !value]
-                        : field === 'vectorized' ? ['extensions.vectorized', value] : ['constant', value];
-                    worldInfo.setWIOriginalDataValue?.(data, entry.uid, key, originalValue);
-                }
+                syncOriginalEntryPatch(data, uid, fields);
             }
-            if (!changed) return { data: current, updatedUids };
-            let saved;
-            try {
-                // 整本书只写一次；绕开原版乐观缓存，确认服务器上的字段已更新。
-                await worldInfo.saveWorldInfo(name, data, true);
-                worldInfo.worldInfoCache?.delete(name);
-                saved = await worldInfo.loadWorldInfo(name);
-                if (!saved?.entries || updatedUids.some((uid) => !Object.hasOwn(saved.entries, uid)
-                    || fields.some(([field, value]) => saved.entries[uid]?.[field] !== value))) {
-                    throw new Error('重新读取时未找到已保存的条目更改');
-                }
-            } catch (error) {
-                worldInfo.worldInfoCache?.delete(name);
-                throw error;
-            }
-            if (editorSelect()?.value === String(worldNames().indexOf(name))) {
-                try {
-                    await worldInfo.showWorldEditor(name);
-                } catch (error) {
-                    console.warn('[WBV] 条目已保存，原版目录刷新失败', error);
-                }
-            }
+            if (!changedUids.length) return { data: current, updatedUids };
+            await historyBeforeSave(name, current, data, changedUids, 'batch');
+            const saved = await saveAndVerifyBook(name, data, (book) => changedUids.every((uid) =>
+                sameEntryValue(entryVersionData(book, uid), entryVersionData(data, uid))));
             return { data: saved, updatedUids };
         },
 
-        /** 把一张编辑卡片收集到的补丁写进条目并落盘，返回最新数据 */
+        /** 仅当已保存版本实际改变时创建一次快照。 */
         async saveEntry(name, uid, patch) {
-            const data = await worldInfo.loadWorldInfo(name);
-            if (!data?.entries?.[uid]) return null;
-            Object.assign(data.entries[uid], patch);
-            await worldInfo.saveWorldInfo(name, data, true);
-            return await worldInfo.loadWorldInfo(name);
+            const current = await readBook(name);
+            const previous = entryVersionData(current, uid);
+            if (!previous) return null;
+            const changes = Object.entries(patch).filter(([key, value]) => !sameEntryValue(previous.entry[key], value));
+            if (!changes.length) return current;
+            const data = structuredClone(current);
+            Object.assign(data.entries[uid], Object.fromEntries(changes));
+            syncOriginalEntryPatch(data, uid, changes);
+            await historyBeforeSave(name, current, data, [uid], 'edit');
+            return await saveAndVerifyBook(name, data, (saved) => sameEntryValue(entryVersionData(saved, uid), entryVersionData(data, uid)));
         },
 
         async deleteEntry(name, uid) {
@@ -4938,6 +5474,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!renamed) return;
             const names = worldNames();
             if (!names.includes(renamed) || names.includes(name)) throw new Error('世界书重命名未完成');
+            await cleanHistory(name, renamed);
             toast(`已重命名为「${renamed}」`);
             return renamed;
         },
@@ -4976,6 +5513,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             } : null }, () => runWorldAction('world_popup_delete')));
             if (!accepted) return;
             if (worldNames().includes(name)) throw new Error('世界书删除未完成');
+            await cleanHistory(name);
             if (!silent) toast(`已删除「${name}」`);
         },
 
@@ -5011,6 +5549,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                     console.warn('[WBV] 新条目已保存，原版目录刷新失败', error);
                 }
             }
+            await cleanUids(name, [uid]);
             return { data: saved, uid: String(uid) };
         },
 
