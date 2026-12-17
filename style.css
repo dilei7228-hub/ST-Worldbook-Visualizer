@@ -529,8 +529,8 @@
 
 #wbv-root .wbv-shelf-board {
     position: relative;
-    margin: 0 -2px;
-    padding: 12px 5px 0;
+    margin: 0;
+    padding: 12px 7px 0;
     border-radius: 16px;
     background:
         radial-gradient(100% 120% at 50% 0%, var(--wbv-h1), transparent 64%),
@@ -557,9 +557,9 @@
     align-items: flex-end;
     justify-content: flex-start;
     justify-content: safe center;
-    gap: 5px;
+    gap: 3px;
     min-height: 162px;
-    padding: 9px 3px 0;
+    padding: 9px 9px 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -622,8 +622,9 @@
 
 #wbv-root .wbv-spine {
     position: relative;
-    flex: 0 0 auto;
-    width: var(--w, 29px);
+    flex: 0 1 var(--w, 23px);
+    width: var(--w, 23px);
+    min-width: 16px;
     height: var(--h, 132px);
     border-radius: 5px 8px 8px 5px;
     transform-origin: bottom center;
@@ -688,7 +689,7 @@
     left: 50%;
     transform: translateX(-50%);
     max-height: calc(var(--h, 132px) - 48px);
-    max-width: calc(var(--w, 29px) - 4px);
+    max-width: calc(100% - 4px);
     writing-mode: vertical-rl;
     text-orientation: mixed;
     font-size: 10.5px;
@@ -1907,15 +1908,21 @@
 
 #wbv-root .wbv-ef-actions {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
+    flex-wrap: nowrap;
+    align-items: stretch;
     justify-content: flex-end;
-    gap: 6px;
+    gap: 5px;
+}
+
+#wbv-root .wbv-ef-actions .wbv-btn {
+    min-width: 0;
+    min-height: 32px;
+    padding: 0 7px;
+    white-space: nowrap;
 }
 
 #wbv-root .wbv-ef-dirty-hint {
     display: none;
-    margin-right: auto;
     font-size: 10px;
     color: var(--wbv-accent);
 }
