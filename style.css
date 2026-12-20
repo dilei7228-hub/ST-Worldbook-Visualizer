@@ -51,6 +51,15 @@
     --wbv-gl4: rgba(255, 255, 255, 0.5);
 
     --wbv-radius: 18px;
+    --wbv-root-inline-pad: 10px;
+    --wbv-root-compact-inline-pad: 8px;
+    --wbv-shelf-board-pad: 7px;
+    --wbv-shelf-board-border: 1px;
+    --wbv-shelf-side: 9px;
+    --wbv-shelf-gap: 3px;
+    --wbv-spine-min: 16px;
+    --wbv-shelf-face-max: 120px;
+    --wbv-shelf-face-share: 0.34;
 }
 
 /* 老浏览器（不支持 color-mix）降级：全部走中性灰玻璃，不出现固定配色 */
@@ -85,7 +94,7 @@
     width: 100%;
     max-width: 100%;
     margin: 6px 0 14px;
-    padding: 12px 10px 16px;
+    padding: 12px var(--wbv-root-inline-pad) 16px;
     border-radius: 22px;
     color: var(--wbv-ink);
     font-size: 14px;
@@ -530,12 +539,12 @@
 #wbv-root .wbv-shelf-board {
     position: relative;
     margin: 0;
-    padding: 12px 7px 0;
+    padding: 12px var(--wbv-shelf-board-pad) 0;
     border-radius: 16px;
     background:
         radial-gradient(100% 120% at 50% 0%, var(--wbv-h1), transparent 64%),
         linear-gradient(180deg, var(--wbv-s2), var(--wbv-s1));
-    border: 1px solid var(--wbv-h2);
+    border: var(--wbv-shelf-board-border) solid var(--wbv-h2);
     box-shadow: inset 0 1px 0 var(--wbv-h1);
     overflow: hidden;
 }
@@ -557,9 +566,9 @@
     align-items: flex-end;
     justify-content: flex-start;
     justify-content: safe center;
-    gap: 3px;
+    gap: var(--wbv-shelf-gap);
     min-height: 162px;
-    padding: 9px 9px 0;
+    padding: 9px var(--wbv-shelf-side) 0;
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
@@ -620,12 +629,39 @@
     opacity: 0.9;
 }
 
-#wbv-root .wbv-spine {
+#wbv-root .wbv-shelf-row {
+    container-type: inline-size;
+}
+
+#wbv-root .wbv-shelf-book {
+    --wbv-open-width: min(var(--wbv-face-width), var(--wbv-shelf-face-max), 28vw);
+    --wbv-flip-time: 0.36s;
+    --wbv-flip-ease: cubic-bezier(0.22, 0.7, 0.24, 1);
     position: relative;
-    flex: 0 1 var(--w, 23px);
+    flex: 0 1 auto;
     width: var(--w, 23px);
-    min-width: 16px;
+    min-width: var(--wbv-spine-min);
     height: var(--h, 132px);
+    border-radius: 5px 8px 8px 5px;
+    transition: width var(--wbv-flip-time) var(--wbv-flip-ease);
+}
+
+@supports (width: 1cqi) {
+    #wbv-root .wbv-shelf-book {
+        --wbv-open-width: min(var(--wbv-face-width), var(--wbv-shelf-face-max), calc(100cqi * var(--wbv-shelf-face-share)));
+    }
+}
+
+#wbv-root .wbv-shelf-book.is-active {
+    flex-shrink: 0;
+    width: max(var(--w, 23px), var(--wbv-open-width));
+    z-index: 2;
+}
+
+#wbv-root .wbv-spine {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
     border-radius: 5px 8px 8px 5px;
     transform-origin: bottom center;
     background:
@@ -664,23 +700,62 @@
     box-shadow: 0 2px 0 var(--wbv-sh1);
 }
 
-#wbv-root .wbv-spine:hover {
-    transform: translateY(-7px) rotate(-1.2deg);
-    box-shadow:
-        0 22px 25px -16px var(--wbv-sh2),
-        inset -4px 0 7px var(--wbv-sh1),
-        inset 4px 0 8px var(--wbv-gl2);
+@media (hover: hover) {
+    #wbv-root .wbv-shelf-book:not(.is-active):hover .wbv-spine {
+        transform: translateY(-7px) rotate(-1.2deg);
+        box-shadow:
+            0 22px 25px -16px var(--wbv-sh2),
+            inset -4px 0 7px var(--wbv-sh1),
+            inset 4px 0 8px var(--wbv-gl2);
+    }
 }
 
-#wbv-root .wbv-spine.is-active {
-    transform: translateY(-13px);
-    filter: saturate(1.03);
-    box-shadow:
-        0 26px 30px -18px var(--wbv-sh3),
-        0 0 0 1px var(--wbv-a3),
-        0 0 22px -4px var(--wbv-a2),
-        inset -4px 0 7px var(--wbv-sh1),
-        inset 4px 0 8px var(--wbv-gl2);
+#wbv-root .wbv-shelf-book .wbv-spine,
+#wbv-root .wbv-shelf-front {
+    transition: transform var(--wbv-flip-time) var(--wbv-flip-ease),
+        opacity var(--wbv-flip-time) ease;
+}
+
+#wbv-root .wbv-shelf-book.is-active .wbv-spine {
+    transform: rotateY(-90deg);
+    opacity: 0;
+}
+
+#wbv-root .wbv-shelf-front {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    justify-items: center;
+    align-content: end;
+    pointer-events: none;
+    opacity: 0;
+    transform: perspective(650px) rotateY(88deg);
+    backface-visibility: hidden;
+    -webkit-backface-visibility: hidden;
+}
+
+#wbv-root .wbv-shelf-face {
+    width: min(100%, var(--wbv-open-width));
+    outline: 1px solid var(--wbv-a3);
+    box-shadow: 0 12px 20px -13px var(--wbv-sh3);
+}
+
+#wbv-root .wbv-shelf-face[data-book-model='classic'] .wbv-book-cover::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, var(--wbv-s2), transparent 32%, transparent 72%, var(--wbv-sh1));
+}
+
+#wbv-root .wbv-shelf-book.is-active .wbv-shelf-front {
+    opacity: 1;
+    transform: perspective(650px) rotateY(0deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #wbv-root .wbv-shelf-book {
+        --wbv-flip-time: 0s;
+    }
 }
 
 #wbv-root .wbv-spine-title {
@@ -2849,7 +2924,7 @@
 
 @media (max-width: 520px) {
     #wbv-root {
-        padding: 10px 8px 13px;
+        padding: 10px var(--wbv-root-compact-inline-pad) 13px;
         border-radius: 19px;
     }
 
@@ -2922,7 +2997,18 @@
     min-height: 32px;
 }
 
-#wbv-sort-hint {
+#wbv-root .wbv-sort-actions .wbv-chip {
+    padding-inline: 8px;
+    white-space: nowrap;
+}
+
+#wbv-root [data-act='shelf-book-count']:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+#wbv-sort-hint,
+#wbv-shelf-capacity {
     color: var(--wbv-ink-2);
     font-size: 12px;
     overflow-wrap: anywhere;
