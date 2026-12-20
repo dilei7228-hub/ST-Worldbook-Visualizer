@@ -764,7 +764,7 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
         <button class="wbv-chip" type="button" data-act="view-groups" aria-controls="wbv-group-strip" aria-expanded="false">查看分组</button>
         <button class="wbv-chip wbv-chat-filter" type="button" data-act="chat-books" data-role="chat-filter" aria-pressed="false" title="请先打开一个聊天" disabled>本窗口世界书</button>
-        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
+        <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false">编辑排序</button>
     </div>
     <div class="wbv-sort-tools" data-role="sort-tools" hidden>
         <div class="wbv-sort-actions" role="group" aria-label="排序方式">
@@ -774,7 +774,6 @@ function shellHtml() {
             <button class="wbv-chip" type="button" data-act="shelf-book-count" aria-haspopup="dialog" aria-describedby="wbv-shelf-capacity" hidden>每层书量</button>
         </div>
         <div id="wbv-shelf-capacity" data-role="shelf-capacity" role="status" hidden></div>
-        <div id="wbv-sort-hint" role="status" aria-live="polite"></div>
         <div class="wbv-sort-actions" data-role="sort-selection" hidden>
             <button class="wbv-chip" type="button" data-act="sort-clear">取消选择</button>
         </div>
@@ -884,7 +883,6 @@ function cacheRefs() {
     refs.shelfDetailKey = null;
     refs.sortButton = root.querySelector('[data-act="sort"]');
     refs.sortTools = get('sort-tools');
-    refs.sortHint = root.querySelector('#wbv-sort-hint');
     refs.shelfBookCount = refs.sortTools.querySelector('[data-act="shelf-book-count"]');
     refs.shelfCapacity = get('shelf-capacity');
     refs.sortModeButtons = refs.sortTools.querySelectorAll('[data-act="sort-mode"]');
@@ -2156,14 +2154,6 @@ function renderSortControls(list = currentList()) {
         button.setAttribute('aria-pressed', String(active));
     }
     refs.sortSelection.hidden = source === null;
-
-    let hint;
-    if (!mode) hint = '先选择排序方式。';
-    else if (list.length < 2) hint = '当前列表至少需要两本书才能排序。';
-    else if (source === null) hint = mode === 'swap' ? '点选第一本书。' : '点选要移动的书。';
-    else if (mode === 'swap') hint = `已选「${source}」，再点另一本书进行对换，可翻层选择。`;
-    else hint = `已选「${source}」，再点一本参照书，将其插到参照书${mode === 'before' ? '前面' : '后面'}。可翻层选择。`;
-    if (refs.sortHint.textContent !== hint) refs.sortHint.textContent = hint;
 
     for (const book of refs.shelfZone.querySelectorAll('[data-book]')) {
         const isSource = book.dataset.book === source;
