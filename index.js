@@ -226,6 +226,8 @@ const KEYS = {
     settings: 'wbv1:settings',
 };
 
+const DEFAULT_SHELF_BOOKS = 8;
+
 const state = {
     books: [],
     bindings: new Map(),
@@ -238,6 +240,8 @@ const state = {
     selectedLoading: false,
     gridOpenedBook: null,
     mode: 'shelf',
+    shelfBooksPerLayer: DEFAULT_SHELF_BOOKS,
+    shelfCapacity: null,
     bookModel: 'classic',
     bookModelOverrides: Object.create(null),
     bookOrder: [],
@@ -510,6 +514,11 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     ui = { host, insertBefore, preview };
 
     state.mode = readSetting('mode', 'shelf') === 'grid' ? 'grid' : 'shelf';
+    const savedShelfBooks = readSetting('shelfBooksPerLayer', DEFAULT_SHELF_BOOKS);
+    state.shelfBooksPerLayer = Number.isSafeInteger(savedShelfBooks) && savedShelfBooks > 0
+        ? savedShelfBooks : DEFAULT_SHELF_BOOKS;
+    state.shelfCapacity = null;
+    clearBookSelection();
     state.bookModel = bookModelOf(readSetting('bookModel', 'classic')).id;
     state.bookModelOverrides = Object.assign(Object.create(null), readJson(KEYS.bookModelOverrides, {}));
     const savedOrder = readJson(KEYS.bookOrder, []);
@@ -576,7 +585,14 @@ function watchShelf() {
         }
         renderShelf();
     }));
-    adapter.onDrawerOpen?.(ifShelf(() => refreshBooks()));
+    adapter.onDrawerOpen?.(ifShelf(() => {
+        if (!state.reader.open) {
+            clearBookSelection();
+            renderTop();
+            renderShelf();
+        }
+        return refreshBooks();
+    }));
     // 主题换了 -> 重新推导书脊配色并重绘
     adapter.onThemeChanged?.(ifShelf(() => {
         paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
@@ -587,6 +603,7 @@ function watchShelf() {
 }
 
 let releaseDrawerLock = null;
+let stopShelfCapacityWatch = null;
 let shelfSession = 0;
 
 function shelfIsActive() {
@@ -608,10 +625,10 @@ function claimShelfInterface() {
 
 function releaseShelfInterface() {
     shelfSession++;
+    stopShelfCapacityWatch?.();
     bookTokenMetrics.clear();
     savedTextTokens.clear();
-    state.selectedData = null;
-    state.selectedLoading = false;
+    clearBookSelection();
     cancelChatBookSearch();
     scope?.classList.remove('wbv-active', 'wbv-reading');
     root?.remove();
@@ -752,9 +769,11 @@ function shellHtml() {
     <div class="wbv-sort-tools" data-role="sort-tools" hidden>
         <div class="wbv-sort-actions" role="group" aria-label="排序方式">
             <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="swap" aria-pressed="false">书籍对换</button>
-            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="after" aria-pressed="false">插入书籍后面</button>
-            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="before" aria-pressed="false">插入书籍前面</button>
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="after" aria-pressed="false">插入书后</button>
+            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="before" aria-pressed="false">插入书前</button>
+            <button class="wbv-chip" type="button" data-act="shelf-book-count" aria-haspopup="dialog" aria-describedby="wbv-shelf-capacity" hidden>每层书量</button>
         </div>
+        <div id="wbv-shelf-capacity" data-role="shelf-capacity" role="status" hidden></div>
         <div id="wbv-sort-hint" role="status" aria-live="polite"></div>
         <div class="wbv-sort-actions" data-role="sort-selection" hidden>
             <button class="wbv-chip" type="button" data-act="sort-clear">取消选择</button>
@@ -775,7 +794,10 @@ function shellHtml() {
         </div>
     </div>
 
-    <div data-role="shelf-zone"></div>
+    <div data-role="shelf-zone">
+        <div data-role="shelf-content"></div>
+        <div data-role="shelf-detail"></div>
+    </div>
 </div>
 
 <div class="wbv-reader">
@@ -856,9 +878,15 @@ function cacheRefs() {
     refs.shelfSearch = get('shelf-search');
     refs.shelfLabel = get('shelf-label');
     refs.shelfZone = get('shelf-zone');
+    refs.shelfContent = get('shelf-content');
+    refs.shelfDetail = get('shelf-detail');
+    refs.shelfContentKey = null;
+    refs.shelfDetailKey = null;
     refs.sortButton = root.querySelector('[data-act="sort"]');
     refs.sortTools = get('sort-tools');
     refs.sortHint = root.querySelector('#wbv-sort-hint');
+    refs.shelfBookCount = refs.sortTools.querySelector('[data-act="shelf-book-count"]');
+    refs.shelfCapacity = get('shelf-capacity');
     refs.sortModeButtons = refs.sortTools.querySelectorAll('[data-act="sort-mode"]');
     refs.sortSelection = get('sort-selection');
     refs.pageNumber = get('page-number');
@@ -1404,28 +1432,23 @@ function currentList() {
     return books;
 }
 
-// 与筛选结果隔离，避免顶部继续操作已经被全局／本窗口筛选排除的书。
-function reconcileScopedSelection() {
-    if (state.selected && bookIsInScope(state.selected)) return false;
-    const name = (currentList()[0] ?? booksInScope()[0])?.name ?? null;
-    if (name === state.selected) return false;
-    state.selected = name;
+function clearBookSelection() {
+    selectedLoadRequest++;
+    state.selected = null;
     state.selectedData = null;
     state.selectedLoading = false;
     state.gridOpenedBook = null;
-    return true;
+}
+
+// 筛选掉已选的书就回到未选状态，不用另一本书补位。
+function reconcileScopedSelection() {
+    if (state.selected && !bookIsInScope(state.selected)) clearBookSelection();
 }
 
 function renderShelfSelection() {
-    const changed = reconcileScopedSelection();
+    reconcileScopedSelection();
     renderTop();
     renderShelf();
-    if (changed && state.selected) {
-        const session = shelfSession;
-        void loadSelectedData().then(() => {
-            if (session === shelfSession) renderShelf();
-        });
-    }
 }
 
 function setGlobalFilter(enabled) {
@@ -1438,7 +1461,77 @@ function setGlobalFilter(enabled) {
 }
 
 function pageSize() {
-    return state.mode === 'grid' ? 6 : 8;
+    return state.mode === 'grid' ? 6 : state.shelfBooksPerLayer;
+}
+
+// 容量只在侧面书架的排序界面计算。横屏移动设备仍使用屏幕短边作为宽度上限。
+function measureShelfCapacity() {
+    const zoneWidth = refs.shelfContent.clientWidth;
+    if (!zoneWidth) return null;
+    const viewport = document.documentElement.clientWidth || window.innerWidth;
+    const portrait = Math.min(window.screen.width, window.screen.height);
+    const mobile = window.matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    const style = getComputedStyle(root);
+    const size = (property, fallback) => parseFloat(style.getPropertyValue(property)) || fallback;
+    const horizontalPadding = size('padding-left', 0) + size('padding-right', 0);
+    const horizontalBorders = size('border-left-width', 0) + size('border-right-width', 0);
+    const rootInset = horizontalPadding + horizontalBorders;
+    const viewportInset = viewport - zoneWidth;
+    const hostInset = viewportInset >= rootInset && viewportInset <= 64 ? viewportInset - rootInset : 0;
+    // 窄屏切到竖屏后，书架会使用原本的紧凑内边距。
+    const portraitPadding = portrait <= 520 ? 2 * size('--wbv-root-compact-inline-pad', 8) : horizontalPadding;
+    const width = mobile && portrait > 0
+        ? Math.min(zoneWidth, portrait - portraitPadding - horizontalBorders - hostInset) : zoneWidth;
+    const sides = size('--wbv-shelf-board-pad', 7) + size('--wbv-shelf-board-border', 1) + size('--wbv-shelf-side', 9);
+    const available = Math.max(0, width - 2 * sides);
+    const minSpine = size('--wbv-spine-min', 16);
+    const gap = size('--wbv-shelf-gap', 3);
+    const face = Math.min(size('--wbv-shelf-face-max', 120), available * size('--wbv-shelf-face-share', 0.34));
+    const expansion = Math.max(0, face - minSpine);
+    return Math.max(1, Math.floor((available - expansion + gap) / (minSpine + gap)));
+}
+
+function updateShelfCapacity() {
+    if (!state.sorting || state.mode !== 'shelf') return;
+    state.shelfCapacity = measureShelfCapacity();
+    const max = state.shelfCapacity;
+    const hint = max === null ? '暂时无法测量书架宽度。'
+        : `按竖屏宽度每层最多 ${max} 本（预留翻转空间）`;
+    const text = `${hint} · 当前 ${state.shelfBooksPerLayer} 本 · 原版 ${DEFAULT_SHELF_BOOKS} 本`;
+    if (refs.shelfCapacity.textContent !== text) refs.shelfCapacity.textContent = text;
+    refs.shelfBookCount.disabled = max === null;
+}
+
+async function changeShelfBookCount() {
+    if (!state.sorting || state.mode !== 'shelf') return;
+    updateShelfCapacity();
+    const max = state.shelfCapacity;
+    if (max === null) return;
+    const session = shelfSession;
+    const count = await promptDialog({
+        title: '每层书量',
+        text: `按竖屏宽度每层最多 ${max} 本。左右留一点空间给选中的书翻转。输入 ${DEFAULT_SHELF_BOOKS} 可恢复原版。`,
+        value: state.shelfBooksPerLayer,
+        inputMode: 'numeric',
+        confirm: '保存',
+        validate: (value) => {
+            const text = value.trim().replace(/[０-９]/g, (digit) => String('０１２３４５６７８９'.indexOf(digit)));
+            const number = /^[0-9]+$/.test(text) ? Number(text) : 0;
+            updateShelfCapacity();
+            const limit = state.shelfCapacity ?? max;
+            if (!Number.isSafeInteger(number) || number < 1 || (number > limit && number !== DEFAULT_SHELF_BOOKS)) {
+                throw new Error(`请输入 1 到 ${limit} 之间的整数${limit < DEFAULT_SHELF_BOOKS ? `，或输入 ${DEFAULT_SHELF_BOOKS} 恢复原版` : ''}。`);
+            }
+            if (!writeSetting('shelfBooksPerLayer', number)) throw new Error('书量未保存，请检查浏览器存储后重试。');
+            return number;
+        },
+    });
+    if (count === null || session !== shelfSession || count === state.shelfBooksPerLayer) return;
+    const list = currentList();
+    const anchor = list[state.page * pageSize()]?.name;
+    state.shelfBooksPerLayer = count;
+    state.page = anchor ? pageOfBook(anchor) : 0;
+    renderShelf();
 }
 
 function shelfPageCount(list = currentList()) {
@@ -1532,7 +1625,7 @@ function spineWidth(metrics) {
 
 function paintBookMetrics(name) {
     if (!shelfIsActive()) return;
-    for (const spine of refs.shelfZone.querySelectorAll('.wbv-spine')) {
+    for (const spine of refs.shelfContent.querySelectorAll('.wbv-shelf-book')) {
         if (spine.dataset.book === name) spine.style.setProperty('--w', `${spineWidth(bookTokenMetrics.get(name))}px`);
     }
     for (const node of root.querySelectorAll('[data-metric-book]')) {
@@ -1617,7 +1710,6 @@ async function refreshBooks({ loadSelected = false } = {}) {
     const currentNames = new Set(books.map(({ name }) => name));
     for (const name of bookTokenMetrics.keys()) if (!currentNames.has(name)) bookTokenMetrics.delete(name);
     const previous = state.selected;
-    const previousIndex = state.books.findIndex((book) => book.name === previous);
     state.books = books;
     readBindingState();
     queueChatBookSearch();
@@ -1646,11 +1738,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
         if (writeJson(KEYS.bookModelOverrides, next)) state.bookModelOverrides = next;
     }
 
-    if (!state.selected || !books.some((book) => book.name === state.selected)) {
-        state.selected = state.books[clamp(previousIndex, 0, books.length - 1)]?.name || null;
-        state.selectedData = null;
-        state.selectedLoading = false;
-    }
+    if (state.selected && !currentNames.has(state.selected)) clearBookSelection();
 
     if (state.gridOpenedBook !== state.selected) state.gridOpenedBook = null;
 
@@ -1869,23 +1957,65 @@ function renderShelf() {
         </div>`;
     }
 
+    // 选书和异步读取详情不替换同一排的节点，让正翻、回翻和键盘焦点都能延续。
+    if (refs.shelfContentKey !== content) {
+        const focused = document.activeElement;
+        const focusedName = refs.shelfContent.contains(focused) ? focused.dataset.book : null;
+        refs.shelfContent.innerHTML = content;
+        refs.shelfContentKey = content;
+        for (const button of refs.shelfContent.querySelectorAll('.wbv-shelf-book')) {
+            button.style.setProperty('--w', `${spineWidth(bookTokenMetrics.get(button.dataset.book))}px`);
+        }
+        if (focusedName) [...refs.shelfContent.querySelectorAll('[data-book]')].find((button) =>
+            button.dataset.book === focusedName)?.focus({ preventScroll: true });
+    }
+    paintShelfSelection(slice);
     const showDetail = !state.sorting && (!state.query.trim() || list.some(({ name }) => name === state.selected));
-    refs.shelfZone.innerHTML = content + (showDetail ? detailHtml(slice) : '');
+    const detail = showDetail ? detailHtml(slice) : '';
+    if (refs.shelfDetailKey !== detail) {
+        refs.shelfDetail.innerHTML = detail;
+        refs.shelfDetailKey = detail;
+    }
     renderSortControls(list);
     queueBookMetrics();
 }
 
+const renderedShelfFaces = new WeakMap();
+
+function paintShelfSelection(slice) {
+    const selected = !state.sorting ? state.selected : null;
+    for (const button of refs.shelfContent.querySelectorAll('[data-book]')) {
+        const name = button.dataset.book;
+        const active = selected === name;
+        if (active && button.classList.contains('wbv-shelf-book')) {
+            const face = button.querySelector('.wbv-shelf-front');
+            const html = bookFaceHtml(effectiveBookModel(name), {
+                className: 'wbv-shelf-face', ...bookCoverOptions(name, slice),
+            });
+            if (renderedShelfFaces.get(face) !== html) {
+                face.innerHTML = html;
+                renderedShelfFaces.set(face, html);
+            }
+        }
+        button.classList.toggle('is-active', active);
+        button.classList.toggle('is-open', active && state.mode === 'grid' && state.gridOpenedBook === name);
+        button.setAttribute('aria-pressed', String(active));
+        if (!state.sorting) button.classList.remove('wbv-sort-source');
+    }
+}
+
 function spineBookHtml(book, slice) {
-    const seed = hashString(book.name);
-    const height = 108 + (seed % 42);
-    const width = spineWidth(bookTokenMetrics.get(book.name));
+    const height = 108 + (hashString(book.name) % 42);
+    const model = effectiveBookModel(book.name);
     const palette = paletteOf(book.name, slice);
-    const active = state.selected === book.name ? 'is-active' : '';
-    return `<button class="wbv-spine ${active}" type="button" data-book="${esc(book.name)}"
-        style="--w:${width}px;--h:${height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
-        title="${esc(book.name)}">
-        ${sideDotHtml(book.name, 'wbv-spine-dot')}
-        <span class="wbv-spine-title">${esc(book.name)}</span>
+    return `<button class="wbv-shelf-book" type="button" data-book="${esc(book.name)}"
+        style="--h:${height}px;--wbv-face-width:${height * model.width / model.height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
+        title="${esc(book.name)}" aria-label="${esc(book.name)}">
+        <span class="wbv-spine" aria-hidden="true">
+            ${sideDotHtml(book.name, 'wbv-spine-dot')}
+            <span class="wbv-spine-title">${esc(book.name)}</span>
+        </span>
+        <span class="wbv-shelf-front" aria-hidden="true"></span>
     </button>`;
 }
 
@@ -1895,12 +2025,10 @@ function sideDotHtml(name, position) {
 }
 
 function gridBookHtml(book, slice) {
-    const active = state.selected === book.name ? 'is-active' : '';
-    const opened = active && state.gridOpenedBook === book.name ? 'is-open' : '';
     const face = bookFaceHtml(effectiveBookModel(book.name), { className: 'wbv-face', ...bookCoverOptions(book.name, slice) });
     const enabled = usageIsOn(bindingsFor(book.name));
     const status = enabled ? '开启' : '未开启';
-    return `<button class="wbv-bookcard ${active} ${opened}" type="button" data-book="${esc(book.name)}"
+    return `<button class="wbv-bookcard" type="button" data-book="${esc(book.name)}"
         title="${esc(book.name)}" aria-label="${esc(book.name)} · ${status}">
         ${face}
         <span class="wbv-book-caption">
@@ -1970,6 +2098,20 @@ function clearSortSelection() {
     state.sortSource = null;
 }
 
+function watchShelfCapacity() {
+    if (stopShelfCapacityWatch || !state.sorting || state.mode !== 'shelf') return;
+    const update = () => updateShelfCapacity();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(update) : null;
+    observer?.observe(refs.shelfContent);
+    window.addEventListener('resize', update);
+    stopShelfCapacityWatch = () => {
+        observer?.disconnect();
+        window.removeEventListener('resize', update);
+        stopShelfCapacityWatch = null;
+        state.shelfCapacity = null;
+    };
+}
+
 function toggleSortMode() {
     if (state.sorting && state.orderDirty) {
         const names = state.books.map((book) => book.name);
@@ -1994,6 +2136,15 @@ function renderSortControls(list = currentList()) {
     refs.sortButton.setAttribute('aria-pressed', String(state.sorting));
     refs.sortButton.classList.toggle('active', state.sorting);
     refs.sortTools.hidden = !state.sorting;
+    const showCapacity = state.sorting && state.mode === 'shelf';
+    refs.shelfBookCount.hidden = !showCapacity;
+    refs.shelfCapacity.hidden = !showCapacity;
+    if (showCapacity) {
+        watchShelfCapacity();
+        updateShelfCapacity();
+    } else {
+        stopShelfCapacityWatch?.();
+    }
     if (!state.sorting) return;
 
     // 翻层不清空选择；如果当前筛选已看不到被选书籍，丢弃失效的选择。
@@ -2604,6 +2755,10 @@ async function onRootClick(event) {
             event.preventDefault();
             event.stopPropagation();
             chooseSortBook(bookEl.dataset.book);
+        } else if (state.selected === bookEl.dataset.book) {
+            clearBookSelection();
+            renderTop();
+            renderShelf();
         } else {
             await selectBook(bookEl.dataset.book);
         }
@@ -2813,7 +2968,7 @@ async function handleAction(action, el) {
             const list = currentList();
             if (!list.length) return;
             const index = list.findIndex((book) => book.name === state.selected);
-            const target = list[(index - 1 + list.length) % list.length];
+            const target = list[index < 0 ? list.length - 1 : (index - 1 + list.length) % list.length];
             await selectBook(target.name);
             return;
         }
@@ -2827,6 +2982,9 @@ async function handleAction(action, el) {
         }
         case 'sort':
             toggleSortMode();
+            return;
+        case 'shelf-book-count':
+            await changeShelfBookCount();
             return;
         case 'sort-mode':
             setSortMode(el.dataset.mode);
@@ -4599,12 +4757,12 @@ function openEntryGroupPicker(name, uid) {
     onDismiss(finish);
 }
 
-function promptDialog({ title, text, placeholder = '', value = '', confirm = '确定', validate }) {
+function promptDialog({ title, text, placeholder = '', value = '', inputMode = 'text', confirm = '确定', validate }) {
     const { body, close, onDismiss } = openModal(`
         <form>
             <h3>${esc(title)}</h3>
             <p>${esc(text)}</p>
-            <input type="text" aria-label="${esc(title)}" placeholder="${esc(placeholder)}" value="${esc(value)}">
+            <input type="text" inputmode="${esc(inputMode)}" aria-label="${esc(title)}" placeholder="${esc(placeholder)}" value="${esc(value)}">
             <p data-role="prompt-error" role="alert" hidden></p>
             <div class="wbv-modal-actions">
                 <button type="button" data-role="prompt-cancel">取消</button>
