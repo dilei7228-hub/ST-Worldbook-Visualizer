@@ -3007,7 +3007,7 @@
     cursor: default;
 }
 
-#wbv-shelf-capacity {
+#wbv-sort-hint {
     color: var(--wbv-ink-2);
     font-size: 12px;
     overflow-wrap: anywhere;
