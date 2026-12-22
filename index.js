@@ -619,12 +619,15 @@ function claimShelfInterface() {
     if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
     paletteCache = { key: '', list: null };
     applyAccent();
+    mountShelfSettings(host);
     renderToolbar();
     watchShelf();
 }
 
 function releaseShelfInterface() {
     shelfSession++;
+    removeShelfSettings?.();
+    removeShelfSettings = null;
     stopShelfCapacityWatch?.();
     bookTokenMetrics.clear();
     savedTextTokens.clear();
@@ -720,6 +723,83 @@ function lockWorldDrawer(drawer) {
         toggle.click();
     };
     return release;
+}
+
+const SHELF_PROMPTS = [
+    ['askCharacterCleanup', '删除角色后询问是否一起删除绑定的世界书', '关闭后，书架不会代你删除世界书。'],
+    ['askImportPreview', '导入前询问是否预览', '预览可查看条目标题、关键词、正文和启用状态。'],
+    ['compareDuplicateImport', '同名世界书检测与对比', '关闭后不做差异分析，仍保留原版覆盖确认。'],
+];
+let removeShelfSettings = null;
+
+function shelfPromptEnabled(key) {
+    return readSetting(key, true) !== false;
+}
+
+function importShelfPosition() {
+    return readSetting('importShelfPosition', 'end') === 'start' ? 'start' : 'end';
+}
+
+function mountShelfSettings(host) {
+    const header = scope.querySelector('#WI_panel_pin_div')?.parentElement;
+    const control = document.createElement('div');
+    control.className = 'wbv-shelf-settings';
+    control.innerHTML = `
+        <button type="button" class="wbv-settings-button" aria-label="书架设置" title="书架设置"
+            aria-controls="wbv-settings-panel" aria-expanded="false"><span class="wbv-gear" aria-hidden="true"></span></button>
+        <section id="wbv-settings-panel" class="wbv-settings-panel" aria-label="书架设置" hidden>
+            <strong>书架设置</strong>
+            <fieldset><legend>弹窗管理</legend>
+                ${SHELF_PROMPTS.map(([key, label, hint]) => `<label class="wbv-setting-row">
+                    <input type="checkbox" data-setting="${key}" ${shelfPromptEnabled(key) ? 'checked' : ''}>
+                    <span>${label}<small>${hint}</small></span></label>`).join('')}
+            </fieldset>
+            <fieldset><legend>新导入的书放在</legend>
+                <div class="wbv-import-position">
+                    ${[['start', '书架开头'], ['end', '书架结尾']].map(([value, label]) => `<label>
+                        <input type="radio" name="wbv-import-position" data-setting="importShelfPosition" value="${value}"
+                            ${importShelfPosition() === value ? 'checked' : ''}> ${label}</label>`).join('')}
+                </div>
+                <small>只移动新导入的书；同名合并不改变原书位置。</small>
+            </fieldset>
+        </section>`;
+    if (header && scope.contains(header) && !header.contains(host)) header.append(control);
+    else host.prepend(control);
+    const button = control.querySelector('button');
+    const panel = control.querySelector('section');
+    const setOpen = (open) => {
+        panel.hidden = !open;
+        button.setAttribute('aria-expanded', String(open));
+    };
+    button.addEventListener('click', () => setOpen(panel.hidden));
+    panel.addEventListener('change', ({ target }) => {
+        const key = target.dataset.setting;
+        if (!key) return;
+        const position = key === 'importShelfPosition';
+        if (position && !target.checked) return;
+        if (!writeSetting(key, position ? target.value : target.checked)) {
+            if (position) {
+                for (const radio of panel.querySelectorAll('[type="radio"]')) radio.checked = radio.value === importShelfPosition();
+            } else target.checked = shelfPromptEnabled(key);
+            toast('设置未保存，请检查浏览器存储后重试');
+        }
+    });
+    const onOutside = (event) => {
+        if (!control.contains(event.target)) setOpen(false);
+    };
+    const onKey = (event) => {
+        if (event.key !== 'Escape' || panel.hidden) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        button.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    control.addEventListener('keydown', onKey);
+    removeShelfSettings = () => {
+        document.removeEventListener('pointerdown', onOutside, true);
+        control.remove();
+    };
 }
 
 function shellHtml() {
@@ -1285,6 +1365,8 @@ function queueChatBookSearch(force = false) {
 let characterCleanupBusy = false;
 
 function queueCharacterBookCleanup(payload) {
+    if (!shelfPromptEnabled('askCharacterCleanup')) return;
+    const session = shelfSession;
     // 事件触发的瞬间先留住旧快照：宿主的绑定刷新（setTimeout 0）会重建快照，
     // 被删角色会从中消失，差集必须用刷新前的这份。
     const snapshot = characterBookSnapshot;
@@ -1294,7 +1376,7 @@ function queueCharacterBookCleanup(payload) {
     let previousMissing = null;
     let previousBooksKey = null;
     const attempt = () => {
-        if (!shelfIsActive() || characterCleanupBusy) return;
+        if (session !== shelfSession || !shelfIsActive() || characterCleanupBusy || !shelfPromptEnabled('askCharacterCleanup')) return;
         const alive = new Set((adapter.getCharacterSearch?.('')?.targets ?? []).map((target) => target.avatar));
         let candidates = null;
         if (hinted) {
@@ -2901,7 +2983,7 @@ function onRootChange(event) {
         event.target.value = '';
         if (file) runBookManagement('importBook', file).catch((error) => {
             console.error('[WBV] 导入失败', error);
-            toast('导入失败，请重试');
+            if (shelfIsActive()) toast(error instanceof ImportReviewError ? error.message : '导入失败，请重试');
         });
     }
 }
@@ -2918,24 +3000,51 @@ async function runBindingWrite(operation) {
     }
 }
 
+function placeImportedBook(name) {
+    const book = state.books.find((item) => item.name === name);
+    if (!book) return;
+    const others = state.books.filter((item) => item.name !== name);
+    state.books = importShelfPosition() === 'start' ? [book, ...others] : [...others, book];
+    state.bookOrder = state.books.map((item) => item.name);
+    // 若正在手动排序，不提前提交原有的未保存调整。
+    if (!state.orderDirty && !writeJson(KEYS.bookOrder, state.bookOrder)) toast('世界书已导入，但书架顺序未能保存');
+    if (state.activeGroup || state.query) {
+        state.activeGroup = null;
+        state.query = '';
+        refs.shelfSearch.value = '';
+        cancelChatBookSearch();
+        renderGroups();
+    }
+    if (state.chatOnly) state.chatOnly = false;
+    if (state.globalOnly && !bindingsFor(name).global) setGlobalFilter(false);
+    renderToolbar();
+}
+
 async function runBookManagement(operation, target) {
-    if (bookManagementBusy || !adapter[operation]) return;
+    if (!shelfIsActive() || bookManagementBusy || !adapter[operation]) return;
     bookManagementBusy = true;
     const currentAdapter = adapter;
+    const session = shelfSession;
+    const importing = operation === 'importBook';
+    const importButton = root.querySelector('[data-act="import"]');
+    if (importButton) importButton.disabled = true;
+    const isCurrent = () => shelfIsActive() && session === shelfSession && adapter === currentAdapter;
     try {
-        const namesBefore = new Set(state.books.map((book) => book.name));
         const name = await currentAdapter[operation](target);
-        if (!root || adapter !== currentAdapter) return;
-        await refreshBooks();
-        const newName = typeof name === 'string' ? name : operation === 'importBook'
-            ? state.books.find((book) => !namesBefore.has(book.name))?.name : null;
+        if (!isCurrent() || (importing && !name)) return;
+        if (importing) bookTokenMetrics.delete(name.name);
+        await refreshBooks({ loadSelected: importing });
+        if (!isCurrent()) return;
+        const newName = importing ? name.name : name;
         if (newName && state.books.some((book) => book.name === newName)) {
+            if (importing && name.isNew) placeImportedBook(newName);
             if (state.globalOnly && !bindingsFor(newName).global) setGlobalFilter(false);
             await selectBook(newName);
         }
     } finally {
         state.pendingRename = null;
         bookManagementBusy = false;
+        if (importButton) importButton.disabled = false;
     }
 }
 
@@ -4840,7 +4949,7 @@ function toast(message) {
 /* ------------------------------------------------------------------ */
 
 const ENTRY_HISTORY_LIMIT = 30;
-const HISTORY_REASONS = { edit: '保存条目', toggle: '切换启用', batch: '修改状态或策略', replace: '批量替换', restore: '还原版本' };
+const HISTORY_REASONS = { edit: '保存条目', toggle: '切换启用', batch: '修改状态或策略', replace: '批量替换', restore: '还原版本', merge: '合并导入' };
 
 class EntryHistoryError extends Error {}
 
@@ -5008,27 +5117,363 @@ function entryLineDiff(before, after) {
     return [...first, ...lines, ...last];
 }
 
-function entryDiffHtml(before, after) {
+function highlightImportLine(left, right) {
+    const a = Array.from(left);
+    const b = Array.from(right);
+    let start = 0;
+    let end = 0;
+    const limit = Math.min(a.length, b.length);
+    while (start < limit && a[start] === b[start]) start++;
+    while (end < limit - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+    const to = a.length - end;
+    const changed = a.slice(start, to).join('');
+    return `${esc(a.slice(0, start).join(''))}${changed ? `<mark>${esc(changed)}</mark>` : ''}${esc(a.slice(to).join(''))}`;
+}
+
+function entryDiffHtml(before, after, { full = false } = {}) {
     const fields = Object.keys({ ...before.entry, ...after.entry });
     const summaries = [];
-    for (const key of fields) {
-        const left = before.entry[key];
-        const right = after.entry[key];
-        if (sameEntryValue(left, right)) continue;
-        const asText = (value) => key === 'content' && typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '（无此字段）';
+    const labels = new Map([['content', '正文'], ['comment', '标题'], ['key', '主关键词'], ['keysecondary', '次关键词'],
+        ['disable', '停用状态'], ['constant', '常驻'], ['vectorized', '向量匹配'], ['order', '插入顺序']]);
+    const render = (label, left, right, rawText = false) => {
+        if (sameEntryValue(left, right)) return;
+        const asText = (value) => rawText && typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? '（无此字段）';
         const lines = entryLineDiff(asText(left), asText(right));
-        const shown = lines.length > 600 ? [...lines.slice(0, 300), ['…', '仅预览首尾差异；还原会使用完整快照'], ...lines.slice(-300)] : lines;
-        summaries.push(`<section><h4>${esc(key === 'content' ? '正文' : key === 'comment' ? '标题' : key)}</h4><pre>${shown.map(([kind, line]) => `<span class="wbv-diff-${kind === '+' ? 'add' : kind === '-' ? 'remove' : 'context'}">${kind} ${esc(line.length > 8000 ? `${line.slice(0, 8000)}…（预览已截断）` : line)}</span>`).join('')}</pre></section>`);
-    }
-    if (!sameEntryValue(before.original, after.original)) summaries.push('<p>导入格式中的原始条目数据也不同；还原时会一并恢复。</p>');
+        const shown = !full && lines.length > 600 ? [...lines.slice(0, 300), ['…', '仅预览首尾差异；还原会使用完整快照'], ...lines.slice(-300)] : lines;
+        const lineMarkup = ([kind, line], index) => {
+            const adjacent = kind === '-' ? shown[index + 1] : kind === '+' ? shown[index - 1] : null;
+            const singlePair = adjacent && (kind === '-' && adjacent[0] === '+' && shown[index - 1]?.[0] !== '-' && shown[index + 2]?.[0] !== '+'
+                || kind === '+' && adjacent[0] === '-' && shown[index - 2]?.[0] !== '-' && shown[index + 1]?.[0] !== '+');
+            const markup = full && rawText && singlePair ? highlightImportLine(line, adjacent[1])
+                : esc(!full && line.length > 8000 ? `${line.slice(0, 8000)}…（预览已截断）` : line);
+            return `<span class="wbv-diff-${kind === '+' ? 'add' : kind === '-' ? 'remove' : 'context'}">${kind} ${markup}</span>`;
+        };
+        summaries.push(`<section><h4>${esc(label)}</h4><pre>${shown.map(lineMarkup).join('')}</pre></section>`);
+    };
+    for (const key of fields) render(labels.get(key) ?? key, before.entry[key], after.entry[key], key === 'content');
+    if (full) render('原始条目数据', before.original, after.original);
+    else if (!sameEntryValue(before.original, after.original)) summaries.push('<p>导入格式中的原始条目数据也不同；还原时会一并恢复。</p>');
     return summaries.join('') || '<p>这两个版本没有差异。</p>';
+}
+
+/* ------------------------------------------------------------------ */
+/* 导入预览与同名世界书合并                                            */
+/* ------------------------------------------------------------------ */
+
+class ImportReviewError extends Error {}
+
+async function decodeImportBook(file, worldInfo, extractDataFromPng) {
+    const raw = /\.png$/i.test(file.name)
+        ? extractDataFromPng?.(new Uint8Array(await file.arrayBuffer()), 'naidata')
+        : JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+    if (!raw || typeof raw !== 'object') throw new Error('文件不包含世界书数据');
+    let data = raw;
+    const novel = raw.lorebookVersion !== undefined;
+    const agnai = raw.kind === 'memory';
+    const risu = raw.type === 'risu';
+    if (novel || agnai || risu) {
+        const list = risu ? raw.data : raw.entries;
+        if (!Array.isArray(list)) throw new Error('条目列表格式不正确');
+        const keywords = (value) => Array.isArray(value) ? value : typeof value === 'string' ? value.split(',').map((key) => key.trim()) : [];
+        const defaults = worldInfo.newWorldInfoEntryTemplate ?? {};
+        data = { entries: Object.fromEntries(list.map((entry, uid) => {
+            if (!entry || typeof entry !== 'object') throw new Error('条目格式不正确');
+            const comment = (risu ? entry.comment : agnai ? entry.name : entry.displayName) ?? '';
+            const content = (risu ? entry.content : agnai ? entry.entry : entry.text) ?? '';
+            return [uid, { ...defaults, uid, displayIndex: uid, comment, content,
+                key: keywords(risu ? entry.key : agnai ? entry.keywords : entry.keys),
+                keysecondary: risu ? keywords(entry.secondkey) : [],
+                constant: risu ? Boolean(entry.alwaysActive) : false,
+                selective: risu ? Boolean(entry.selective) : false,
+                vectorized: false, selectiveLogic: 0, position: 0,
+                order: (risu ? entry.insertorder : agnai ? entry.weight : entry.contextConfig?.budgetPriority) ?? 0,
+                disable: risu ? false : !entry.enabled, addMemo: risu || Boolean(comment.trim()),
+                probability: risu ? entry.activationPercent ?? 100 : 100,
+                useProbability: risu ? entry.activationPercent ?? true : true,
+            }];
+        })) };
+    }
+    if (!data.entries || typeof data.entries !== 'object' || Array.isArray(data.entries)
+        || Object.values(data.entries).some((entry) => !entry || typeof entry !== 'object' || Array.isArray(entry)
+            || (entry.content != null && typeof entry.content !== 'string')
+            || (entry.comment != null && typeof entry.comment !== 'string'))) {
+        throw new Error('无法识别世界书条目');
+    }
+    return data;
+}
+
+function importedEntryFields(entry) {
+    const { uid, displayIndex, ...fields } = entry;
+    return fields;
+}
+
+function mergeMatchText(value) {
+    return String(value ?? '').normalize('NFKC').trim().toLowerCase();
+}
+
+function importItems(data) {
+    const originalEntries = data.originalData?.entries;
+    const originals = new Map(Array.isArray(originalEntries)
+        ? originalEntries.filter((item) => item && (item.uid ?? item.id) != null).map((item) => [String(item.uid ?? item.id), item]) : []);
+    return Object.entries(data.entries).map(([id, entry]) => ({ id, entry, original: originals.get(id) ?? null }));
+}
+
+function originalImportFields(original) {
+    if (!original) return null;
+    const { uid, id, ...fields } = original;
+    return fields;
+}
+
+function planImportMerge(current, incoming) {
+    const oldItems = importItems(current);
+    const newItems = importItems(incoming);
+    const matches = new Map();
+    const used = new Set();
+    const title = ({ entry }) => mergeMatchText(entry.comment);
+    const keywords = ({ entry }) => Array.isArray(entry.key) ? JSON.stringify([...new Set(entry.key.map(mergeMatchText).filter(Boolean))].sort()) : '[]';
+    const identity = (item) => (title(item) || keywords(item) !== '[]') ? JSON.stringify([title(item), keywords(item)]) : '';
+    const semantic = ({ entry }) => JSON.stringify(comparableEntry(importedEntryFields(entry)));
+    const body = ({ entry }) => typeof entry.content === 'string' && entry.content.trim() ? entry.content : '';
+    // 按确定性从高到低配对；同一个 UID 可能被不同的世界书重复使用，不能单独凭 UID 覆盖。
+    const stages = [semantic, identity, title, (item) => keywords(item) === '[]' ? '' : keywords(item), body];
+    for (const keyOf of stages) {
+        const group = (items, excluded) => {
+            const result = new Map();
+            for (const item of items) {
+                if (excluded.has(item.id)) continue;
+                const key = keyOf(item);
+                if (key) result.set(key, result.has(key) ? null : item);
+            }
+            return result;
+        };
+        const oldGroups = group(oldItems, used);
+        for (const [key, item] of group(newItems, matches)) {
+            const previous = oldGroups.get(key);
+            if (!item || !previous) continue;
+            matches.set(item.id, previous);
+            used.add(previous.id);
+        }
+    }
+    // 重复标题/关键词时，只有 UID 和可核验的标识同时一致才配对。
+    const oldById = new Map(oldItems.map((item) => [item.id, item]));
+    const evidence = (item) => [identity(item), body(item), semantic(item)];
+    for (const item of newItems) {
+        const previous = oldById.get(item.id);
+        if (!previous || matches.has(item.id) || used.has(previous.id)) continue;
+        if (!evidence(item).some((value, index) => value && value === evidence(previous)[index])) continue;
+        matches.set(item.id, previous);
+        used.add(previous.id);
+    }
+    const changes = [];
+    let unchanged = 0;
+    for (const after of newItems) {
+        const before = matches.get(after.id) ?? null;
+        if (!before || !sameEntryValue(importedEntryFields(before.entry), importedEntryFields(after.entry))
+            || (after.original && !sameEntryValue(originalImportFields(before.original), originalImportFields(after.original)))) {
+            changes.push({ before, after });
+        } else unchanged++;
+    }
+    return { changes, unchanged, oldOnly: oldItems.filter((item) => !used.has(item.id)) };
+}
+
+function applyImportMerge(name, current, selected, worldInfo) {
+    const data = structuredClone(current);
+    const added = [];
+    const modified = [];
+    let nextDisplay = Object.values(current.entries).reduce((max, entry) =>
+        Number.isSafeInteger(entry.displayIndex) ? Math.max(max, entry.displayIndex) : max, -1) + 1;
+    for (const { before, after } of selected) {
+        let id = before?.id;
+        let uid = before?.entry.uid;
+        if (!before) {
+            uid = worldInfo.createWorldInfoEntry(name, data)?.uid;
+            if (uid == null || Object.hasOwn(current.entries, uid) || !Object.hasOwn(data.entries, uid)) throw new Error('无法分配条目 UID');
+            id = String(uid);
+            added.push(id);
+        } else modified.push(id);
+        const entry = { ...structuredClone(importedEntryFields(after.entry)), uid: uid ?? Number(id) };
+        if (!before) entry.displayIndex = nextDisplay++;
+        else if (Object.hasOwn(before.entry, 'displayIndex')) entry.displayIndex = before.entry.displayIndex;
+        data.entries[id] = entry;
+        const { originals, index } = originalEntryPosition(data, id);
+        if (after.original) {
+            const original = structuredClone(after.original);
+            if (Object.hasOwn(original, 'id')) original.id = entry.uid;
+            original.uid = entry.uid;
+            if (index >= 0) originals[index] = original;
+            else {
+                data.originalData ??= {};
+                if (!Array.isArray(data.originalData.entries)) data.originalData.entries = [];
+                data.originalData.entries.push(original);
+            }
+        } else if (index >= 0) {
+            const fields = Object.keys({ ...importedEntryFields(before.entry), ...importedEntryFields(after.entry) });
+            syncOriginalEntryPatch(data, id, fields.filter((key) => !sameEntryValue(before.entry[key], entry[key]))
+                .map((key) => [key, entry[key]]));
+        }
+    }
+    return { data, added, modified };
+}
+
+function importEntryDetails({ entry }) {
+    const keywords = (value) => Array.isArray(value) && value.length ? value.join('、') : '无';
+    return `<p>主关键词：${esc(keywords(entry.key))} · 次关键词：${esc(keywords(entry.keysecondary))}</p>
+        <p>${entry.disable ? '已停用' : '已启用'}${entry.constant ? ' · 常驻' : entry.vectorized ? ' · 向量匹配' : ''}</p>
+        <pre>${esc(entry.content || '（无正文）')}</pre>`;
+}
+
+function importEntryRow(item, index) {
+    return `<details class="wbv-import-row" data-entry="${index}"><summary>${esc(entryTitle(item.entry))} · #${esc(item.id)}</summary></details>`;
+}
+
+function wireImportDetails(list, items, render) {
+    list.addEventListener('toggle', (event) => {
+        const details = event.target;
+        if (!details.open || !Object.hasOwn(details.dataset, 'entry') || details.dataset.loaded) return;
+        details.dataset.loaded = 'true';
+        details.insertAdjacentHTML('beforeend', render(items[Number(details.dataset.entry)]));
+    }, true);
+}
+
+function importPreviewDialog(file, data) {
+    const items = importItems(data);
+    const { body, close, onDismiss } = openModal(`
+        <h3>导入预览</h3><p>「${esc(file.name)}」· ${items.length} 个条目。展开条目查看详情，此时尚未写入。</p>
+        <div class="wbv-import-scroll" tabindex="0" aria-label="导入条目">${items.map(importEntryRow).join('') || '<p>该文件没有条目。</p>'}</div>
+        <div class="wbv-modal-actions"><button type="button" data-result="cancel">取消导入</button>
+            <button type="button" class="primary" data-result="continue">继续导入</button></div>
+    `, 'wbv-import-modal');
+    wireImportDetails(body.querySelector('.wbv-import-scroll'), items, importEntryDetails);
+    return new Promise((resolve) => {
+        const finish = (value) => { close(); resolve(value); };
+        onDismiss(() => finish(false));
+        body.querySelector('[data-result="cancel"]').onclick = () => finish(false);
+        body.querySelector('[data-result="continue"]').onclick = () => finish(true);
+    });
+}
+
+function chooseImportPreview(file) {
+    const { body, close, onDismiss } = openModal(`
+        <h3>是否先预览世界书？</h3><p>已选择「${esc(file.name)}」。跳过预览不会跳过已开启的同名对比。</p>
+        <div class="wbv-modal-actions"><button type="button" data-choice="cancel">取消导入</button>
+            <button type="button" data-choice="skip">跳过预览</button>
+            <button type="button" class="primary" data-choice="preview">预览条目</button></div>
+    `);
+    return new Promise((resolve) => {
+        const finish = (choice) => { close(); resolve(choice); };
+        onDismiss(() => finish('cancel'));
+        for (const button of body.querySelectorAll('[data-choice]')) button.onclick = () => finish(button.dataset.choice);
+    });
+}
+
+async function importTokenDelta({ before, after }) {
+    const text = (item) => item?.entry.disable ? '' : item?.entry.content || '';
+    const left = text(before);
+    const right = text(after);
+    if (left === right) return 0;
+    const [oldCount, newCount] = await Promise.all([left ? savedTokenCount(left) : 0, right ? savedTokenCount(right) : 0]);
+    return oldCount === null || newCount === null ? null : newCount - oldCount;
+}
+
+function mergeReviewDialog(name, { changes, unchanged, oldOnly }) {
+    const added = changes.filter(({ before }) => !before).length;
+    const { body, close, onDismiss } = openModal(`
+        <h3>同名世界书：${esc(name)}</h3>
+        <p>新增 ${added} 条 · 修改 ${changes.length - added} 条 · 未变 ${unchanged} 条 · 仅旧书有 ${oldOnly.length} 条（保留）。</p>
+        <p>只有能唯一匹配的条目才作为修改，无法可靠匹配的条目按新增处理。勾选要合并的条目，展开查看具体差异。合并不会删除旧条目。</p>
+        <p data-role="import-total">整本合并预计 Token 净变化：${changes.length ? '计算中…' : '0'}</p>
+        ${changes.length ? '<p data-role="import-breakdown">新增条目与修改条目的 Token 变化：计算中…</p>' : ''}
+        <p data-role="import-selected">已选 0 条 · 预计 Token 净变化：0</p>
+        <p>仅估算启用条目的正文，不是实际聊天注入量。</p>
+        ${changes.length ? `<div class="wbv-import-controls"><button type="button" data-select="add">勾选新增</button>
+            <button type="button" data-select="edit">勾选修改</button><button type="button" data-select="clear">取消勾选</button></div>
+            <div class="wbv-import-scroll" tabindex="0" aria-label="待合并条目">${changes.map(({ before, after }, index) => `
+                <div class="wbv-import-row"><label><input type="checkbox" data-index="${index}">
+                    ${before ? '修改' : '新增'} · ${esc(entryTitle(after.entry))}${before && entryTitle(before.entry) !== entryTitle(after.entry) ? `（原「${esc(entryTitle(before.entry))}」）` : ''}
+                    <small data-token="${index}"> · 计算中…</small></label>
+                    <details data-entry="${index}"><summary>${before ? `查看差异（旧条目 #${esc(before.id)}）` : '查看新增条目'}</summary></details></div>`).join('')}</div>` : '<p>无可合并的条目。</p>'}
+        ${oldOnly.length ? `<details class="wbv-import-row"><summary>查看仅旧书有的条目（不会删除）</summary>
+            <div class="wbv-import-scroll">${oldOnly.map(({ id, entry }) => `<div>${esc(entryTitle(entry))} · #${esc(id)}</div>`).join('')}</div></details>` : ''}
+        <div class="wbv-modal-actions"><button type="button" data-merge="cancel">${changes.length ? '取消' : '关闭'}</button>
+            ${changes.length ? '<button type="button" data-merge="all">合并整本</button><button type="button" class="primary" data-merge="selected" disabled>合并所选</button>' : ''}</div>
+    `, 'wbv-import-modal');
+    const list = body.querySelector('[aria-label="待合并条目"]');
+    const boxes = [...body.querySelectorAll('input[data-index]')];
+    const tokenLabels = [...body.querySelectorAll('[data-token]')];
+    const selectedStatus = body.querySelector('[data-role="import-selected"]');
+    const totalStatus = body.querySelector('[data-role="import-total"]');
+    const breakdown = body.querySelector('[data-role="import-breakdown"]');
+    const selectedButton = body.querySelector('[data-merge="selected"]');
+    const deltas = Array.from({ length: changes.length });
+    const indices = () => boxes.filter((box) => box.checked).map((box) => Number(box.dataset.index));
+    const signed = (value) => `${value > 0 ? '+' : ''}${value.toLocaleString('zh-CN')}`;
+    const sum = (values) => values.includes(undefined) ? '计算中…'
+        : values.includes(null) ? '不可用' : signed(values.reduce((total, value) => total + value, 0));
+    const refreshSelection = () => {
+        const chosen = indices();
+        if (selectedButton) selectedButton.disabled = !chosen.length;
+        selectedStatus.textContent = `已选 ${chosen.length} 条 · 预计 Token 净变化：${sum(chosen.map((index) => deltas[index]))}`;
+    };
+    if (list) {
+        wireImportDetails(list, changes, ({ before, after }) => before
+            ? `<div class="wbv-history-diff">${entryDiffHtml(
+                { entry: importedEntryFields(before.entry), original: originalImportFields(before.original) },
+                { entry: importedEntryFields(after.entry), original: originalImportFields(after.original ?? before.original) },
+                { full: true },
+            )}</div>`
+            : importEntryDetails(after));
+        list.addEventListener('change', refreshSelection);
+    }
+    for (const button of body.querySelectorAll('[data-select]')) button.onclick = () => {
+        for (const [index, box] of boxes.entries()) box.checked = button.dataset.select !== 'clear'
+            && Boolean(changes[index].before) === (button.dataset.select === 'edit');
+        refreshSelection();
+    };
+    let cursor = 0;
+    let refreshPending = false;
+    const worker = async () => {
+        while (body.open && cursor < changes.length) {
+            const index = cursor++;
+            const delta = await importTokenDelta(changes[index]).catch(() => null);
+            if (!body.open) return;
+            deltas[index] = delta;
+            tokenLabels[index].textContent = delta === null ? ' · Token 不可用' : ` · ${signed(delta)} Token`;
+            if (boxes[index].checked && !refreshPending) {
+                refreshPending = true;
+                requestAnimationFrame(() => {
+                    refreshPending = false;
+                    if (body.open) refreshSelection();
+                });
+            }
+        }
+    };
+    void Promise.all(Array.from({ length: Math.min(4, changes.length) }, worker)).then(() => {
+        if (body.open) {
+            totalStatus.textContent = `整本合并预计 Token 净变化：${sum(deltas)}`;
+            if (breakdown) {
+                const addedTokens = deltas.filter((_, index) => !changes[index].before);
+                const modifiedTokens = deltas.filter((_, index) => changes[index].before);
+                breakdown.textContent = `新增条目：${sum(addedTokens)} Token · 修改条目：${sum(modifiedTokens)} Token`;
+            }
+            refreshSelection();
+        }
+    });
+    // 逐条结果可先显示；被选数变化时，按已经计算的结果重新统计。
+    return new Promise((resolve) => {
+        const finish = (value) => { close(); resolve(value); };
+        onDismiss(() => finish(null));
+        body.querySelector('[data-merge="cancel"]').onclick = () => finish(null);
+        if (selectedButton) selectedButton.onclick = () => finish(indices().map((index) => changes[index]));
+        const all = body.querySelector('[data-merge="all"]');
+        if (all) all.onclick = () => finish(changes);
+    });
 }
 
 /* ------------------------------------------------------------------ */
 /* 两端共用的原版世界书接口                                            */
 /* ------------------------------------------------------------------ */
 
-function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, getTokenizerModel, getAccountHandle, loadCharacterChatBooks }) {
+function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, getTokenizerModel, getAccountHandle, loadCharacterChatBooks, extractDataFromPng }) {
     let observer = null;
     let drawerObserver = null;
     const cleanup = [];
@@ -5575,14 +6020,82 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         },
 
         async importBook(file) {
-            if (!/\.(json|png)$/.test(file.name.toLowerCase())) return toast('请选择 JSON 或 PNG 世界书文件');
+            if (!/\.(json|png)$/i.test(file.name)) throw new ImportReviewError('请选择 JSON 或 PNG 世界书文件');
             if (/\.png$/i.test(file.name) && !file.name.endsWith('.png')) {
                 file = new File([file], file.name.replace(/\.png$/i, '.png'), { type: file.type });
             }
-            await preserveNativeEditor(() => withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
+            const session = shelfSession;
+            const active = () => session === shelfSession && shelfIsActive();
+            const allowPreview = shelfPromptEnabled('askImportPreview');
+            const compare = shelfPromptEnabled('compareDuplicateImport');
+            const choice = allowPreview ? await chooseImportPreview(file) : 'skip';
+            if (!active() || choice === 'cancel') return;
+            const name = await getSanitizedFilename(file.name.replace(/\.[^.]+$/, ''));
+            if (!active()) return;
+            if (!name || name === '.' || name === '..') throw new ImportReviewError('文件名不可用，请改名后再导入');
+            let incoming;
+            const getIncoming = async () => {
+                try {
+                    return incoming ??= await decodeImportBook(file, worldInfo, extractDataFromPng);
+                } catch (error) {
+                    console.warn('[WBV] 读取导入文件失败', error);
+                    throw new ImportReviewError('无法预览或对比该文件，请检查是否为有效的 JSON 或 PNG 世界书');
+                }
+            };
+            if (choice === 'preview') {
+                const parsed = await getIncoming();
+                if (!active() || !await importPreviewDialog(file, parsed) || !active()) return;
+            }
+            const namesBefore = worldNames();
+            const existing = namesBefore.find((other) => other === name)
+                ?? namesBefore.find((other) => equalsIgnoreCaseAndAccents(other, name));
+            if (existing && compare) {
+                const parsed = await getIncoming();
+                const snapshot = structuredClone(await readBook(existing));
+                if (!active()) return;
+                const selected = await mergeReviewDialog(existing, planImportMerge(snapshot, parsed));
+                if (!active() || !selected?.length) return;
+                if (readerChanges.has(existing) || creatingEntries.has(existing) || otherReaderWrites.has(existing)) {
+                    throw new ImportReviewError('该世界书正在保存，请稍后重新导入');
+                }
+                otherReaderWrites.add(existing);
+                try {
+                    const latest = await readBook(existing);
+                    if (!active()) return;
+                    if (!sameEntryValue(snapshot, latest)) throw new ImportReviewError('对比期间原书已被修改，请重新导入再对比');
+                    const { data, added, modified } = applyImportMerge(existing, latest, selected, worldInfo);
+                    if (modified.length) {
+                        try { await historyBeforeSave(existing, latest, data, modified, 'merge'); }
+                        catch { throw new ImportReviewError('未能记录修改前的条目历史，本次合并未写入'); }
+                    }
+                    if (!active()) return;
+                    await saveAndVerifyBook(existing, data, (saved) => sameEntryValue(saved.entries, data.entries)
+                        && sameEntryValue(saved.originalData, data.originalData));
+                    if (added.length) await cleanUids(existing, added);
+                    if (active()) toast(`已合并到「${existing}」：新增 ${added.length} 条，修改 ${modified.length} 条`);
+                    return { name: existing, isNew: false };
+                } finally {
+                    otherReaderWrites.delete(existing);
+                }
+            }
+            // PNG 的内嵌世界书不直接向服务端上传图片；交给原版导入的是已解包的 JSON。
+            const nativeFile = /\.png$/i.test(file.name)
+                ? new File([JSON.stringify(await getIncoming())], file.name.replace(/\.png$/i, '.json'), { type: 'application/json' })
+                : file;
+            if (!active()) return;
+            let confirmed = false;
+            const result = await preserveNativeEditor(() => withShelfDialogs({ confirm: (header, text) => header === 'World Info Import' ? {
                 title: '覆盖世界书', text: document.createRange().createContextualFragment(text).textContent,
-                confirm: '覆盖', danger: true,
-            } : null }, () => worldInfo.importWorldInfo(file)));
+                confirm: '覆盖', danger: true, onAnswer: (answer) => { confirmed = answer; },
+            } : null }, () => worldInfo.importWorldInfo(nativeFile)));
+            if (!active() || result === false) return;
+            const namesAfter = worldNames();
+            if (existing && !confirmed) return;
+            const imported = namesAfter.includes(name) ? name
+                : namesAfter.find((other) => !namesBefore.includes(other) && equalsIgnoreCaseAndAccents(other, name));
+            if (!imported) return;
+            worldInfo.worldInfoCache?.delete(imported);
+            return { name: imported, isNew: !existing && !namesBefore.includes(imported) };
         },
 
         async exportBook(name) {
