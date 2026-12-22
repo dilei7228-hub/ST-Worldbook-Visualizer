@@ -619,7 +619,7 @@ function claimShelfInterface() {
     if (!preview) releaseDrawerLock = lockWorldDrawer(scope);
     paletteCache = { key: '', list: null };
     applyAccent();
-    mountShelfSettings(host);
+    mountShelfSettings();
     renderToolbar();
     watchShelf();
 }
@@ -740,13 +740,17 @@ function importShelfPosition() {
     return readSetting('importShelfPosition', 'end') === 'start' ? 'start' : 'end';
 }
 
-function mountShelfSettings(host) {
-    const header = scope.querySelector('#WI_panel_pin_div')?.parentElement;
-    const control = document.createElement('div');
-    control.className = 'wbv-shelf-settings';
+function mountShelfSettings() {
+    const control = document.createElement('aside');
+    control.id = 'wbv-shelf-settings';
     control.innerHTML = `
         <button type="button" class="wbv-settings-button" aria-label="书架设置" title="书架设置"
-            aria-controls="wbv-settings-panel" aria-expanded="false"><span class="wbv-gear" aria-hidden="true"></span></button>
+            aria-controls="wbv-settings-panel" aria-expanded="false">
+            <svg class="wbv-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M10 2.75h4l.45 2.55c.68.24 1.31.6 1.88 1.04l2.4-.9 2 3.46-1.97 1.65a7 7 0 0 1 0 2.9l1.97 1.65-2 3.46-2.4-.9c-.57.44-1.2.8-1.88 1.04L14 21.25h-4l-.45-2.55a7 7 0 0 1-1.88-1.04l-2.4.9-2-3.46 1.97-1.65a7 7 0 0 1 0-2.9L3.27 8.9l2-3.46 2.4.9c.57-.44 1.2-.8 1.88-1.04L10 2.75Z"/>
+                <circle cx="12" cy="12" r="3"/>
+            </svg>
+        </button>
         <section id="wbv-settings-panel" class="wbv-settings-panel" aria-label="书架设置" hidden>
             <strong>书架设置</strong>
             <fieldset><legend>弹窗管理</legend>
@@ -763,11 +767,21 @@ function mountShelfSettings(host) {
                 <small>只移动新导入的书；同名合并不改变原书位置。</small>
             </fieldset>
         </section>`;
-    if (header && scope.contains(header) && !header.contains(host)) header.append(control);
-    else host.prepend(control);
+    // 挂在世界书抽屉自身，不依赖不同宿主或主题的标题栏、固定按钮及其布局。
+    const drawer = scope;
+    const needsAnchor = getComputedStyle(drawer).position === 'static';
+    if (needsAnchor) drawer.classList.add('wbv-settings-anchor');
+    drawer.append(control);
     const button = control.querySelector('button');
     const panel = control.querySelector('section');
+    const syncWidth = () => {
+        if (drawer.clientWidth > 0) {
+            const right = Number.parseFloat(getComputedStyle(control).right) || 0;
+            control.style.setProperty('--wbv-settings-width', `${Math.max(0, drawer.clientWidth - right - 12)}px`);
+        }
+    };
     const setOpen = (open) => {
+        if (open) syncWidth();
         panel.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
     };
@@ -788,16 +802,21 @@ function mountShelfSettings(host) {
         if (!control.contains(event.target)) setOpen(false);
     };
     const onKey = (event) => {
-        if (event.key !== 'Escape' || panel.hidden) return;
+        if (event.key !== 'Escape' || panel.hidden || dismissPanelDialog) return;
         event.preventDefault();
         event.stopPropagation();
         setOpen(false);
         button.focus({ preventScroll: true });
     };
+    const onResize = () => { if (!panel.hidden) syncWidth(); };
     document.addEventListener('pointerdown', onOutside, true);
-    control.addEventListener('keydown', onKey);
+    drawer.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
     removeShelfSettings = () => {
         document.removeEventListener('pointerdown', onOutside, true);
+        drawer.removeEventListener('keydown', onKey);
+        window.removeEventListener('resize', onResize);
+        if (needsAnchor) drawer.classList.remove('wbv-settings-anchor');
         control.remove();
     };
 }
