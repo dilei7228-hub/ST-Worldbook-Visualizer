@@ -3747,88 +3747,129 @@ async function openEntryHistory(uid) {
     }
     if (!isCurrent() || !result || dismissPanelDialog) return;
     const { current, versions } = result;
-    const snapshots = [...versions].reverse();
-    const { body, close } = openModal(`
+    const contentOf = (version) => typeof version.entry.content === 'string' ? version.entry.content : '';
+    const describe = (label, data) => ({ label, data, length: Array.from(contentOf(data)).length.toLocaleString('zh-CN') });
+    const snapshots = [...versions].reverse().map((item, index) => describe(
+        `版本 ${versions.length - index} · ${new Date(item.time).toLocaleString('zh-CN')} · ${HISTORY_REASONS[item.reason] || '修改'}前`, item.data));
+    const saved = describe('当前已保存版本', current);
+    const { body, close, onDismiss } = openModal(`
         <h3>条目历史版本</h3>
         <p>${esc(entryTitle(current.entry))} · 每条最多保留 ${ENTRY_HISTORY_LIMIT} 个本机快照，不随世界书导出。</p>
-        ${snapshots.length ? `<div class="wbv-history-selects">
-            <label>旧版本<select data-role="history-before"></select></label>
-            <label>对比版本<select data-role="history-after"></select></label>
-        </div><div class="wbv-history-diff" data-role="history-diff" tabindex="0" aria-label="条目版本差异"></div>
-        <p data-role="history-status" role="status" hidden></p>` : '<p>没有可用的历史。在书架保存一次实际修改后，这里会显示修改前的版本。</p>'}
+        ${snapshots.length ? `<p>在「对比版本」中选择要还原的版本。「比较基准」只用来显示差异，不会被还原。</p>
+        <div class="wbv-history-selects">
+            <label>比较基准<select data-role="history-before"></select></label>
+            <label>对比版本（还原目标）<select data-role="history-after"></select></label>
+        </div>
+        <p data-role="history-target"></p>
+        <div class="wbv-history-diff" data-role="history-diff" tabindex="0" aria-label="条目版本差异"></div>
+        <details data-role="history-full"><summary>查看对比版本的完整正文</summary>
+            <div class="wbv-history-diff" tabindex="0" aria-label="对比版本完整正文"><pre></pre></div>
+        </details>
+        <p data-role="history-status" role="status" hidden></p>` : '<p>没有可用的历史。每次在书架保存实际改动时，历史会保留修改前的版本。</p>'}
         <div class="wbv-modal-actions">
             <button type="button" data-role="history-close">关闭</button>
-            ${snapshots.length ? '<button type="button" class="primary" data-role="history-restore">还原左侧版本</button>' : ''}
+            ${snapshots.length ? '<button type="button" class="primary" data-role="history-restore">还原所选对比版本</button>' : ''}
         </div>
     `, 'wbv-modal-history');
-    body.querySelector('[data-role="history-close"]').addEventListener('click', close);
+    const closeButton = body.querySelector('[data-role="history-close"]');
+    closeButton.addEventListener('click', close);
     if (!snapshots.length) return;
     const first = body.querySelector('[data-role="history-before"]');
     const second = body.querySelector('[data-role="history-after"]');
     const diff = body.querySelector('[data-role="history-diff"]');
+    const full = body.querySelector('[data-role="history-full"]');
+    const fullText = full.querySelector('pre');
+    const targetInfo = body.querySelector('[data-role="history-target"]');
     const restore = body.querySelector('[data-role="history-restore"]');
     const status = body.querySelector('[data-role="history-status"]');
-    const label = (item, index) => `版本 ${snapshots.length - index} · ${new Date(item.time).toLocaleString('zh-CN')} · ${HISTORY_REASONS[item.reason] || '修改'}前`;
-    for (const [index, snapshot] of snapshots.entries()) {
-        first.add(new Option(label(snapshot, index), String(index)));
-        second.add(new Option(label(snapshot, index), String(index)));
+    const versionsByKey = new Map([['current', saved], ...snapshots.map((snapshot, index) => [String(index), snapshot])]);
+    for (const [key, version] of versionsByKey) {
+        const label = `正文 ${version.length} 字符 · ${version.label}`;
+        first.add(new Option(label, key));
+        second.add(new Option(label, key));
     }
-    second.add(new Option('当前已保存版本', 'current'), 0);
-    second.value = 'current';
+    first.value = 'current';
+    const latestDifferent = snapshots.findIndex(({ data }) => !sameEntryValue(current, data));
+    second.value = latestDifferent < 0 ? '0' : String(latestDifferent);
+    let pendingTarget = null;
+    let saving = false;
+    let stale = false;
+    onDismiss(() => { if (!saving) close(); });
     const setStatus = (message = '') => { status.textContent = message; status.hidden = !message; };
+    const readTarget = () => versionsByKey.get(second.value);
+    const resetAction = () => {
+        pendingTarget = null;
+        restore.textContent = '还原所选对比版本';
+        restore.disabled = stale || sameEntryValue(current, readTarget().data);
+    };
+    const showFullText = () => { fullText.textContent = full.open ? contentOf(readTarget().data) || '（无正文）' : ''; };
+    full.addEventListener('toggle', showFullText);
     const renderDiff = () => {
-        const before = snapshots[Number(first.value)].data;
-        const after = second.value === 'current' ? current : snapshots[Number(second.value)].data;
-        diff.innerHTML = entryDiffHtml(before, after);
+        const before = versionsByKey.get(first.value);
+        const target = readTarget();
+        diff.innerHTML = entryDiffHtml(before.data, target.data);
         diff.scrollTop = 0;
-        restore.disabled = sameEntryValue(before, current);
-        setStatus();
+        targetInfo.textContent = `所选对比版本：${target.label} · 正文 ${target.length} 字符`;
+        showFullText();
+        resetAction();
+        setStatus(stale ? '条目已在别处发生变化，请关闭窗口后重新打开历史。'
+            : restore.disabled ? '所选版本与当前已保存版本相同，无需还原。' : '');
     };
-    let confirming = false;
-    const onVersionChange = () => {
-        confirming = false;
-        restore.textContent = '还原左侧版本';
-        renderDiff();
-    };
-    first.addEventListener('change', onVersionChange);
-    second.addEventListener('change', onVersionChange);
+    first.addEventListener('change', renderDiff);
+    second.addEventListener('change', renderDiff);
     renderDiff();
     restore.addEventListener('click', async () => {
-        if (!isCurrent() || readerChanges.has(name) || otherReaderWrites.has(name) || restore.disabled) return;
+        if (!isCurrent() || state.reader.batchMode || readerChanges.has(name) || otherReaderWrites.has(name) || saving || restore.disabled) return;
         snapshotDirtyEditors();
-        if (state.reader.drafts.has(uid)) return setStatus('这条还有未保存的修改。请关闭窗口，先保存后再还原。');
-        if (!confirming) {
-            confirming = true;
-            restore.textContent = '确认还原';
-            setStatus('还原会替换该条目当前的已保存内容。当前版本也会先存入历史。');
+        if (state.reader.drafts.has(uid)) {
+            resetAction();
+            return setStatus('这条还有未保存的修改。请关闭窗口，先保存后再还原。');
+        }
+        const target = readTarget();
+        if (pendingTarget !== target) {
+            pendingTarget = target;
+            restore.textContent = '确认还原所选版本';
+            setStatus(`确认还原「${target.label}」的完整条目（正文 ${target.length} 字符）？还原前的当前版本也会存入历史。`);
             return;
         }
-        const target = snapshots[Number(first.value)].data;
-        restore.disabled = first.disabled = second.disabled = true;
+        saving = true;
+        restore.disabled = first.disabled = second.disabled = closeButton.disabled = true;
+        setStatus('正在还原并核对保存结果…');
         try {
             await runOtherReaderWrite(async () => {
-                const data = await currentAdapter.restoreEntry(name, uid, current, target);
+                const data = await currentAdapter.restoreEntry(name, uid, current, target.data);
+                if (!isCurrent()) return;
                 if (!data) {
+                    stale = true;
                     setStatus('条目已在别处发生变化，请关闭窗口后重新打开历史。');
                     return;
                 }
-                if (!isCurrent()) return;
                 close();
+                bookTokenMetrics.delete(name);
+                state.reader.drafts.delete(uid);
+                const editor = `.wbv-entry-editor[data-uid="${attrSel(uid)}"]`;
+                refs.tocList.querySelector(editor)?.classList.remove('is-dirty');
                 state.reader.data = data;
                 if (state.selected === name) state.selectedData = data;
                 renderTocList();
+                // 正文或标题还原后可能不再匹配原搜索，让用户能马上看到还原的内容。
+                if (state.reader.query && state.reader.openUids.includes(uid) && !refs.tocList.querySelector(editor)) {
+                    state.reader.query = refs.tocSearch.value = '';
+                    renderTocList();
+                }
                 renderReaderHead();
                 renderShelf();
-                refs.tocList.querySelector(`.wbv-entry-editor[data-uid="${attrSel(uid)}"] [data-act="entry-history"]`)?.focus({ preventScroll: true });
-                toast('已还原条目；还原前的版本已保存');
+                refs.tocList.querySelector(`${editor} [data-act="entry-history"]`)?.focus({ preventScroll: true });
+                toast(`已还原所选版本（正文 ${target.length} 字符）；还原前的版本已保存`);
             });
         } catch (error) {
+            console.error('[WBV] 还原条目版本失败', error);
             setStatus(error instanceof EntryHistoryError ? error.message : '还原未确认，请刷新目录后重试。');
         } finally {
+            saving = false;
             if (body.isConnected) {
-                first.disabled = second.disabled = restore.disabled = false;
-                confirming = false;
-                restore.textContent = '还原左侧版本';
+                first.disabled = second.disabled = closeButton.disabled = false;
+                resetAction();
             }
         }
     });
