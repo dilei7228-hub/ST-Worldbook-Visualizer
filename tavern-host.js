@@ -30,6 +30,7 @@ async function loadCompatibleModules() {
     return {
         script, worldInfo, Popup, POPUP_RESULT, getSanitizedFilename,
         equalsIgnoreCaseAndAccents, getCharaFilename,
+        extractDataFromPng: utils.extractDataFromPng,
         translate: i18n.translate, getTokenCountAsync: tokenizers.getTokenCountAsync,
         getTokenizerModel: tokenizers.getTokenizerModel,
         getAccountHandle: () => user?.currentUser?.handle || null,
