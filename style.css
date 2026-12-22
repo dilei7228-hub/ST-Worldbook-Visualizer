@@ -3032,57 +3032,71 @@
     display: none;
 }
 
-/* 标题栏右侧的圆形齿轮及设置拉窗 */
-.wbv-shelf-settings {
+/* 齿轮直接定位在世界书抽屉右上角，不受宿主标题栏布局影响。 */
+.wbv-active.wbv-settings-anchor { position: relative; }
+
+.wbv-active > #wbv-shelf-settings {
     --wbv-setting-ink: var(--SmartThemeBodyColor, #e8e8e8);
     --wbv-setting-surface: var(--SmartThemeBlurTintColor, #252525);
-    --wbv-setting-line: color-mix(in srgb, var(--wbv-setting-ink) 24%, transparent);
+    --wbv-setting-line: var(--SmartThemeBorderColor, var(--wbv-setting-ink));
+    --wbv-setting-line: color-mix(in srgb, var(--wbv-setting-ink) 34%, transparent);
     --wbv-setting-accent: var(--SmartThemeQuoteColor, var(--wbv-setting-ink));
-    position: relative;
+    position: absolute;
+    top: 2px;
+    right: 11px;
     z-index: 20;
-    display: flex;
-    justify-content: flex-end;
-    margin-inline: auto 10px;
+    display: block;
+    margin: 0;
+    padding: 0;
     color: var(--wbv-setting-ink);
 }
 
-.wbv-shelf-settings *, .wbv-settings-panel { box-sizing: border-box; }
+body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
+#wbv-shelf-settings, #wbv-shelf-settings * { box-sizing: border-box; }
 
-.wbv-settings-button {
+#wbv-shelf-settings > .wbv-settings-button {
     display: grid;
     place-items: center;
-    inline-size: 36px;
-    block-size: 36px;
+    position: relative;
+    appearance: none;
+    -webkit-appearance: none;
+    width: 28px;
+    height: 28px;
+    min-width: 0;
+    min-height: 0;
+    margin: 0;
     padding: 0;
     border: 1px solid var(--wbv-setting-line);
     border-radius: 50%;
-    color: inherit;
+    color: var(--wbv-setting-ink);
     background: var(--wbv-setting-surface);
     cursor: pointer;
+    touch-action: manipulation;
 }
 
-.wbv-settings-button:hover, .wbv-settings-button[aria-expanded='true'] { border-color: var(--wbv-setting-accent); }
-.wbv-shelf-settings :focus-visible { outline: 2px solid var(--wbv-setting-accent); outline-offset: 2px; }
+#wbv-shelf-settings > .wbv-settings-button:hover,
+#wbv-shelf-settings > .wbv-settings-button[aria-expanded='true'] { border-color: var(--wbv-setting-accent); }
+#wbv-shelf-settings :focus-visible { outline: 2px solid var(--wbv-setting-ink); outline-offset: 2px; }
 
-.wbv-gear {
-    display: grid;
-    place-items: center;
-    width: 17px;
-    height: 17px;
-    background: currentColor;
-    clip-path: polygon(40% 0, 60% 0, 64% 15%, 75% 20%, 89% 13%, 100% 30%, 89% 41%, 89% 57%,
-        100% 69%, 90% 86%, 75% 79%, 64% 85%, 60% 100%, 40% 100%, 36% 85%, 25% 79%, 10% 86%,
-        0 69%, 11% 57%, 11% 41%, 0 30%, 11% 13%, 25% 20%, 36% 15%);
-    mask: radial-gradient(circle, transparent 3.5px, #000 4px);
+#wbv-shelf-settings .wbv-gear {
+    display: block;
+    width: 14px;
+    height: 14px;
+    pointer-events: none;
 }
 
-.wbv-settings-panel:not([hidden]) {
+@media (any-pointer: coarse) {
+    /* 圆圈变小，保留周围的触控区域；避免往下侵占书架的关闭按钮。 */
+    #wbv-shelf-settings > .wbv-settings-button::before { content: ''; position: absolute; inset: -6px -7px -2px; }
+}
+
+#wbv-settings-panel:not([hidden]) {
     position: absolute;
-    inset-block-start: calc(100% + 5px);
-    inset-inline-end: 0;
+    top: calc(100% + 5px);
+    right: 0;
     display: grid;
     gap: 10px;
-    width: min(300px, calc(100vw - 40px));
+    width: min(300px, var(--wbv-settings-width, calc(100vw - 28px)));
     max-height: min(65vh, 410px);
     overflow: auto;
     padding: 12px;
