@@ -3042,7 +3042,7 @@
     --wbv-setting-line: color-mix(in srgb, var(--wbv-setting-ink) 34%, transparent);
     --wbv-setting-accent: var(--SmartThemeQuoteColor, var(--wbv-setting-ink));
     position: absolute;
-    top: 2px;
+    top: 8px;
     right: 11px;
     z-index: 20;
     display: block;
