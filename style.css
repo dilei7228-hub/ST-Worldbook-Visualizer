@@ -3031,3 +3031,102 @@
 #WorldInfo.wbv-keep-open #WI_panel_pin_div {
     display: none;
 }
+
+/* 标题栏右侧的圆形齿轮及设置拉窗 */
+.wbv-shelf-settings {
+    --wbv-setting-ink: var(--SmartThemeBodyColor, #e8e8e8);
+    --wbv-setting-surface: var(--SmartThemeBlurTintColor, #252525);
+    --wbv-setting-line: color-mix(in srgb, var(--wbv-setting-ink) 24%, transparent);
+    --wbv-setting-accent: var(--SmartThemeQuoteColor, var(--wbv-setting-ink));
+    position: relative;
+    z-index: 20;
+    display: flex;
+    justify-content: flex-end;
+    margin-inline: auto 10px;
+    color: var(--wbv-setting-ink);
+}
+
+.wbv-shelf-settings *, .wbv-settings-panel { box-sizing: border-box; }
+
+.wbv-settings-button {
+    display: grid;
+    place-items: center;
+    inline-size: 36px;
+    block-size: 36px;
+    padding: 0;
+    border: 1px solid var(--wbv-setting-line);
+    border-radius: 50%;
+    color: inherit;
+    background: var(--wbv-setting-surface);
+    cursor: pointer;
+}
+
+.wbv-settings-button:hover, .wbv-settings-button[aria-expanded='true'] { border-color: var(--wbv-setting-accent); }
+.wbv-shelf-settings :focus-visible { outline: 2px solid var(--wbv-setting-accent); outline-offset: 2px; }
+
+.wbv-gear {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    background: currentColor;
+    clip-path: polygon(40% 0, 60% 0, 64% 15%, 75% 20%, 89% 13%, 100% 30%, 89% 41%, 89% 57%,
+        100% 69%, 90% 86%, 75% 79%, 64% 85%, 60% 100%, 40% 100%, 36% 85%, 25% 79%, 10% 86%,
+        0 69%, 11% 57%, 11% 41%, 0 30%, 11% 13%, 25% 20%, 36% 15%);
+    mask: radial-gradient(circle, transparent 3.5px, #000 4px);
+}
+
+.wbv-settings-panel:not([hidden]) {
+    position: absolute;
+    inset-block-start: calc(100% + 5px);
+    inset-inline-end: 0;
+    display: grid;
+    gap: 10px;
+    width: min(300px, calc(100vw - 40px));
+    max-height: min(65vh, 410px);
+    overflow: auto;
+    padding: 12px;
+    border-radius: 13px;
+    border: 1px solid var(--wbv-setting-line);
+    background: var(--wbv-setting-surface);
+    backdrop-filter: blur(22px);
+    box-shadow: 0 12px 22px var(--SmartThemeShadowColor, #0007);
+    font-size: 13px;
+    text-align: start;
+    transform-origin: top right;
+    animation: wbv-settings-drop 150ms ease-out;
+}
+
+.wbv-settings-panel[hidden] { display: none !important; }
+.wbv-settings-panel fieldset { min-width: 0; margin: 0; padding: 6px 8px; border: 1px solid var(--wbv-setting-line); border-radius: 8px; }
+.wbv-settings-panel small { display: block; margin-top: 2px; opacity: .77; }
+.wbv-setting-row { display: flex; align-items: flex-start; gap: 6px; padding: 5px 0; cursor: pointer; }
+.wbv-import-position { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; }
+.wbv-settings-panel label { cursor: pointer; }
+.wbv-settings-panel input { flex-shrink: 0; accent-color: var(--wbv-setting-accent); }
+@keyframes wbv-settings-drop { from { opacity: 0; transform: translateY(-5px); } }
+@media (prefers-reduced-motion: reduce) { .wbv-settings-panel:not([hidden]) { animation: none; } }
+
+/* 导入预览与同名合并沿用原来的书架弹窗主题 */
+#wbv-portal > .wbv-import-modal { width: min(720px, calc(100vw - 24px)); }
+.wbv-import-scroll {
+    display: grid;
+    gap: 8px;
+    max-height: min(49vh, 440px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 10px;
+}
+.wbv-import-row { padding: 7px; border-radius: 8px; background: var(--wbv-h1); overflow-wrap: anywhere; }
+.wbv-import-row label { display: block; cursor: pointer; margin-bottom: 3px; }
+.wbv-import-row input { accent-color: var(--wbv-accent); }
+.wbv-import-row summary { cursor: pointer; padding-block: 4px; }
+.wbv-import-row pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wbv-import-row .wbv-history-diff { max-height: min(34vh, 300px); }
+.wbv-import-row .wbv-history-diff mark { color: inherit; background: var(--wbv-a2); text-decoration: underline; }
+.wbv-import-modal .wbv-import-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block: 6px; }
+.wbv-import-modal .wbv-import-controls button { padding: 5px 7px; border: 1px solid var(--wbv-h2); border-radius: 8px; }
+.wbv-import-modal .wbv-modal-actions { flex-wrap: wrap; }
+.wbv-import-modal .wbv-modal-actions button:disabled { opacity: .5; cursor: not-allowed; }
