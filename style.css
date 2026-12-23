@@ -3060,8 +3060,8 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
     position: relative;
     appearance: none;
     -webkit-appearance: none;
-    width: 28px;
-    height: 28px;
+    width: 22px;
+    height: 22px;
     min-width: 0;
     min-height: 0;
     margin: 0;
@@ -3080,14 +3080,14 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 
 #wbv-shelf-settings .wbv-gear {
     display: block;
-    width: 14px;
-    height: 14px;
+    width: 12px;
+    height: 12px;
     pointer-events: none;
 }
 
 @media (any-pointer: coarse) {
-    /* 圆圈变小，保留周围的触控区域；避免往下侵占书架的关闭按钮。 */
-    #wbv-shelf-settings > .wbv-settings-button::before { content: ''; position: absolute; inset: -6px -7px -2px; }
+    /* 保留上一版的实际触控范围；只缩小可见的圆圈和齿轮。 */
+    #wbv-shelf-settings > .wbv-settings-button::before { content: ''; position: absolute; inset: -6px -7px -8px -13px; }
 }
 
 #wbv-settings-panel:not([hidden]) {
