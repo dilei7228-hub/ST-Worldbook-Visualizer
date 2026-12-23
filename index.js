@@ -232,22 +232,6 @@ const SOLID_BOOK_FRAMES = {
         <path fill="${paint('metal')}" stroke="var(--wbv-solid-seam)" stroke-width=".65" d="M34 13V8q0-4 5-4h5l4-3h10l4 3h5q5 0 5 4v5Z"/>
         <path d="M37 10h32" stroke="var(--wbv-solid-page-hi)" stroke-width=".75"/>
         <circle cx="53" cy="4.8" r="1.25" fill="var(--wbv-solid-deep)"/>`,
-    // 邮件感：只在贴图区外表现信封的斜切边和折纸接缝。
-    mail: (paint) => `
-        <path fill="var(--wbv-solid-deep)" d="M8 8h83l8 9v106l-8 10H8l-7-8V16Z"/>
-        <path fill="${paint('board')}" stroke="var(--wbv-solid-seam)" stroke-width=".6" d="M8 6h83l8 9v105l-8 11H8l-7-8V14Z"/>
-        <path fill="var(--wbv-solid-page)" d="M9 8h81l7 8v103l-7 10H9l-6-7V15Z"/>
-        <path fill="var(--wbv-solid-shell-light)" d="M9 8h4v121H9l-6-7V15Z"/>
-        <path fill="var(--wbv-solid-page-shadow)" d="M91 9l6 7v103l-6 9V15Z"/>
-        <path fill="var(--wbv-solid-seam)" d="M3 17l10 12v4L3 21Zm0 101 10-12v4l-9 12Zm94-100-4 7v4l4-7Zm0 99-4-7v-4l4 7Z"/>
-        <path d="M10 9h80m-78 119h76" stroke="var(--wbv-solid-page-hi)" stroke-width=".7"/>`,
-    // 地图感：手风琴折页的错层放在外缘，贴图保持平直。
-    map: () => `
-        <path fill="var(--wbv-solid-deep)" d="m2 8 15-4 16 3 18-4 18 4 17-3 12 5-2 22 4 23-4 23 4 25-3 27-11 7-17-4-18 4-18-4-16 4-15-6 3-25-5-26 5-24-5-25Z"/>
-        <path fill="var(--wbv-solid-page)" stroke="var(--wbv-solid-seam)" stroke-width=".65" d="m2 6 15-4 16 3 18-4 18 4 17-3 12 5-3 23 4 23-4 23 4 24-3 27-10 6-17-4-18 4-18-4-16 4-15-5 3-25-4-25 4-24-4-25Z"/>
-        <path fill="var(--wbv-solid-page-hi)" d="m2 6 15-4 16 3 18-4 18 4 17-3 12 5-3 23-2-6V14H13v11l-8 6-4-2Zm0 122 15 5 16-4 18 4 18-4 17 4 10-6-3-13v12H13v-12l-8-11Z"/>
-        <path fill="var(--wbv-solid-page-shadow)" d="m5 54 8-6v12L1 78l12 7v10l-8 8-4-25Zm90-24-2 8v11l6 4-6 9v7l2 7-2 9v10l6 5-4-24 4-23Z"/>
-        <path d="M17 3v11M33 5v9M51 2v12m18-9v9M86 3v11M17 126v6m16-6v3m18-3v6m18-6v3m17-3v6" stroke="var(--wbv-solid-page-shadow)" stroke-width=".65"/>`,
     // 剧本夹：左边三枚装订钉，右边和底部露出稿纸细层。
     script: (paint) => `
         <path fill="var(--wbv-solid-deep)" d="M4 7h88l7 7v113l-5 7H4q-3 0-3-3V10q0-3 3-3Z"/>
@@ -270,8 +254,6 @@ const BOOK_MODELS = [
     { id: 'archive', name: '档案夹感', width: 3, height: 4, description: '宽些的硬卡纸夹，右上露出索引签和错层夹边。', solid: { inset: [7, 8, 8, 7], scale: 1.01 } },
     { id: 'magic', name: '魔法书', width: 7, height: 10, description: '修长厚实的硬书壳，外侧有纸层、护角与侧扣。', solid: { inset: [5, 8, 10, 11], scale: 1.09 } },
     { id: 'medical', name: '病历感', width: 4, height: 5, description: '较宽的病历夹，顶部有夹扣、右侧有分类签。', solid: { inset: [10, 7, 8, 6], scale: 1.04 } },
-    { id: 'mail', name: '邮件感', width: 5, height: 6, description: '低一些的信封轮廓，折边和斜切角留在贴图外。', solid: { inset: [7, 7, 8, 7], scale: 0.93 } },
-    { id: 'map', name: '地图感', width: 6, height: 7, description: '较宽的折叠地图，四边露出手风琴式折页。', solid: { inset: [6, 7, 10, 7], scale: 0.96 } },
     { id: 'script', name: '剧本夹', width: 8, height: 11, description: '长版稿夹，左边三枚装订钉，右边露出稿纸层。', solid: { inset: [6, 8, 10, 11], scale: 1.06 } },
 ];
 
@@ -582,7 +564,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     clearBookSelection();
     const savedBookModel = readSetting('bookModel', 'classic');
     state.bookModel = bookModelOf(savedBookModel).id;
-    if (savedBookModel === 'scroll') writeSetting('bookModel', state.bookModel);
+    // 已移除的书模（卷轴、邮件、地图）回到经典默认；单本的失效选择由 refreshBooks 清理。
+    if (savedBookModel !== state.bookModel) writeSetting('bookModel', state.bookModel);
     state.bookModelOverrides = Object.assign(Object.create(null), readJson(KEYS.bookModelOverrides, {}));
     const savedOrder = readJson(KEYS.bookOrder, []);
     state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
