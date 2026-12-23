@@ -867,25 +867,24 @@
     background-repeat: no-repeat;
 }
 
-/* 七款实体书模共用全局美化的色相。以下颜色只调明暗，不使用半透明材质。 */
+/* 正面取色与旧书模完全相同；只有不透明的纸边、卡纸和五金做明暗变化。 */
 .wbv-book-front.wbv-book-solid,
-#wbv-solid-paints {
-    --wbv-solid-base: var(--wbv-solid-theme, var(--wbv-c, var(--wbv-accent)));
-    --wbv-solid-shell: color-mix(in srgb, var(--wbv-solid-base) 84%, black);
-    --wbv-solid-shell-light: color-mix(in srgb, var(--wbv-solid-base) 88%, white);
-    --wbv-solid-deep: color-mix(in srgb, var(--wbv-solid-base) 34%, black);
-    --wbv-solid-seam: color-mix(in srgb, var(--wbv-solid-base) 60%, black);
-    --wbv-solid-paper: color-mix(in srgb, var(--wbv-solid-base) 17%, white);
-    --wbv-solid-page-hi: color-mix(in srgb, var(--wbv-solid-base) 8%, white);
-    --wbv-solid-page: color-mix(in srgb, var(--wbv-solid-base) 41%, white);
-    --wbv-solid-page-shadow: color-mix(in srgb, var(--wbv-solid-base) 74%, white);
-    --wbv-solid-metal: color-mix(in srgb, var(--wbv-solid-base) 75%, black);
+#wbv-solid-paints > defs {
+    --wbv-solid-base: var(--wbv-c, var(--wbv-accent));
+    --wbv-solid-shell: var(--wbv-solid-base);
+    --wbv-solid-shell-light: color-mix(in srgb, var(--wbv-solid-base) 72%, white);
+    --wbv-solid-deep: color-mix(in srgb, var(--wbv-solid-base) 46%, black);
+    --wbv-solid-seam: color-mix(in srgb, var(--wbv-solid-base) 68%, black);
+    --wbv-solid-page-hi: color-mix(in srgb, var(--wbv-solid-base) 20%, white);
+    --wbv-solid-page: color-mix(in srgb, var(--wbv-solid-base) 45%, white);
+    --wbv-solid-page-shadow: color-mix(in srgb, var(--wbv-solid-base) 78%, white);
+    --wbv-solid-metal: color-mix(in srgb, var(--wbv-solid-base) 55%, black);
 }
 
 .wbv-book-front.wbv-book-solid {
     border-radius: 0;
-    /* 由实际外轮廓投影，避免给卷边、索引签和折纸套一个矩形阴影。 */
-    filter: drop-shadow(0 2px 1px var(--wbv-sh1)) drop-shadow(0 5px 4px var(--wbv-sh2));
+    /* 由实际外轮廓投影；第一层是贴近纸边的接触阴影。 */
+    filter: drop-shadow(0 1px 1px var(--wbv-sh2)) drop-shadow(1px 5px 5px var(--wbv-sh2));
 }
 
 .wbv-book-solid .wbv-solid-frame {
@@ -898,10 +897,16 @@
 }
 
 .wbv-book-solid .wbv-book-cover {
-    /* 与 SVG 的 x:13、y:14、宽:80、高:112 对齐；内外都保持 5:7。 */
-    inset: 10% 7% 10% 13%;
+    inset: var(--wbv-solid-inset);
     border-radius: 0;
-    background-color: var(--wbv-solid-paper);
+    box-shadow: 1px 2px 2px var(--wbv-sh2), 0 0 0 .5px var(--wbv-solid-seam);
+}
+
+/* 有封面图时不叠光影、不切圆角；无图时才压出纸面的细倒角。 */
+.wbv-book-solid:not([data-has-cover]) .wbv-book-cover {
+    border-radius: 2px 3px 2px 2px;
+    box-shadow: 1px 2px 2px var(--wbv-sh2), 0 0 0 .5px var(--wbv-solid-seam),
+        inset 1px 1px 0 var(--wbv-solid-shell-light), inset -1px -1px 0 var(--wbv-solid-seam);
 }
 
 #wbv-root .wbv-book-solid.wbv-face,
@@ -2717,8 +2722,8 @@
 .wbv-model-preview {
     display: grid;
     place-items: center;
-    height: clamp(135px, 39vh, 216px);
-    height: clamp(135px, 39dvh, 216px);
+    height: clamp(135px, 42vh, 240px);
+    height: clamp(135px, 42dvh, 240px);
     padding: 10px;
     border: 1px solid var(--wbv-h2);
     border-radius: 12px;
@@ -2729,6 +2734,12 @@
     width: min(100%, calc(clamp(110px, 32vh, 182px) * var(--wbv-book-shape)));
     width: min(100%, calc(clamp(110px, 32dvh, 182px) * var(--wbv-book-shape)));
     box-shadow: 0 12px 19px -9px var(--wbv-sh3);
+}
+
+.wbv-model-sample.wbv-book-solid {
+    /* 同一预览槽位内按各款自己的高度缩放，宽款也能保留足够的贴图面积。 */
+    width: min(100%, calc(clamp(114px, 34vh, 194px) * var(--wbv-book-shape) * var(--wbv-solid-scale)));
+    width: min(100%, calc(clamp(114px, 34dvh, 194px) * var(--wbv-book-shape) * var(--wbv-solid-scale)));
 }
 
 .wbv-model-actions {
