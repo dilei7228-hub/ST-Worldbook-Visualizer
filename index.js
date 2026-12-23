@@ -185,18 +185,12 @@ function themePalette() {
  * 这时候把插件自己的强调色也收成中性，避免书架是灰的、按钮却是粉的。
  */
 function applyAccent() {
-    const palette = themePalette();
-    const solidTheme = palette[Math.floor((palette.length - 1) / 2)].base;
     const neutral = chromaOf(themeMainColor()) < 0.035;
     for (const node of [root, portal]) {
         if (!node) continue;
-        // 新书模和选择器共用全局色板的同一档，换主题时无需重建弹窗即可更新颜色。
-        node.style.setProperty('--wbv-solid-theme', solidTheme);
         if (neutral) node.style.setProperty('--wbv-accent', 'var(--wbv-ink)');
         else node.style.removeProperty('--wbv-accent');
     }
-    // SVG 渐变继承定义所在节点的颜色，而不是引用者的颜色。
-    document.getElementById('wbv-solid-paints')?.style.setProperty('--wbv-solid-theme', solidTheme);
 }
 
 const BOOK_SVG = `\x3csvg class="wbv-book-model" viewBox="0 0 150 210" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"\x3e
@@ -212,18 +206,8 @@ const STITCH_SVG = `\x3csvg class="wbv-book-decoration" viewBox="0 0 160 200" pr
     \x3cpath d="M12 24h.1 M12 75h.1 M12 125h.1 M12 176h.1" fill="none" stroke="#8c7159" stroke-width="5" stroke-linecap="round"/\x3e
 \x3c/svg\x3e`;
 
-/* 实体主题书模只画边框：100×140 的正面外框与经典款等比，贴图区为 (13,14)–(93,126)。 */
+/* 实体书模：SVG 只画纸边和外轮廓，按各款外框比例缩放。 */
 const SOLID_BOOK_FRAMES = {
-    // 卷轴感：光滑的封面不卷曲，只在外缘露出圆轴和内卷端面。
-    scroll: (paint) => `
-        <path fill="var(--wbv-solid-deep)" d="M12 10H94l5 6v109l-6 7H12Z"/>
-        <path fill="${paint('roll')}" stroke="var(--wbv-solid-seam)" stroke-width=".65" d="M92 9q5 1 6 7v109q-1 5-6 7l-2-4V13Z"/>
-        <path fill="var(--wbv-solid-page)" d="M12 125h80l3 3-4 3H12Z"/>
-        <path fill="${paint('roll')}" stroke="var(--wbv-solid-seam)" stroke-width=".65" d="M3 8q5-5 10 0l2 4v117l-3 4q-6 5-11-1V12Z"/>
-        <path fill="var(--wbv-solid-page-shadow)" d="M1 128q6 5 14 0v5q-8 7-14 0Z"/>
-        <ellipse cx="8" cy="8.5" rx="7" ry="4.6" fill="var(--wbv-solid-page)" stroke="var(--wbv-solid-seam)" stroke-width=".65"/>
-        <ellipse cx="8" cy="8.5" rx="5" ry="2.8" fill="var(--wbv-solid-page-hi)"/>
-        <ellipse cx="8.4" cy="8.5" rx="2.8" ry="1.5" fill="var(--wbv-solid-deep)"/>`,
     // 档案夹感：硬挺的错层夹边及右上方露出的索引签。
     archive: (paint) => `
         <path fill="var(--wbv-solid-deep)" d="M7 9h70l7 7h10q2 0 2 3v10l4 4v16l-4 4v76l-4 5H5q-3 0-3-3V14q0-5 5-5Z"/>
@@ -282,13 +266,13 @@ const BOOK_MODELS = [
     { id: 'hardcover', name: '立体精装', width: 3, height: 4, description: '硬封面略微凸起，右侧露出有厚度的书页。' },
     { id: 'cloth', name: '布面藏书', width: 2, height: 3, description: '织纹书脊搭配细金边，像收藏版书籍。' },
     { id: 'stitched', name: '露线古籍', width: 4, height: 5, description: '纸质书衣，左侧露出四孔装订线。', decoration: STITCH_SVG },
-    { id: 'scroll', name: '卷轴感', width: 5, height: 7, description: '圆润卷边和内卷端面，正面仍是平整的贴图纸面。', solid: true },
-    { id: 'archive', name: '档案夹感', width: 5, height: 7, description: '错层的硬卡纸夹边，右上露出索引签。', solid: true },
-    { id: 'magic', name: '魔法书', width: 5, height: 7, description: '厚书壳、纸层和金属护角，侧扣不压住封面图。', solid: true },
-    { id: 'medical', name: '病历感', width: 5, height: 7, description: '顶部夹扣、右侧分类签和薄稿纸边。', solid: true },
-    { id: 'mail', name: '邮件感', width: 5, height: 7, description: '信封式斜切轮廓，折纸接缝留在纸面外。', solid: true },
-    { id: 'map', name: '地图感', width: 5, height: 7, description: '边缘有手风琴式折页和错层，正面不印地图。', solid: true },
-    { id: 'script', name: '剧本夹', width: 5, height: 7, description: '左边三枚装订钉，右边和底部露出稿纸层。', solid: true },
+    // width/height 是实际贴图与裁切比例；inset 是正面外框的上、右、下、左留边百分比。
+    { id: 'archive', name: '档案夹感', width: 3, height: 4, description: '宽些的硬卡纸夹，右上露出索引签和错层夹边。', solid: { inset: [7, 8, 8, 7], scale: 1.01 } },
+    { id: 'magic', name: '魔法书', width: 7, height: 10, description: '修长厚实的硬书壳，外侧有纸层、护角与侧扣。', solid: { inset: [5, 8, 10, 11], scale: 1.09 } },
+    { id: 'medical', name: '病历感', width: 4, height: 5, description: '较宽的病历夹，顶部有夹扣、右侧有分类签。', solid: { inset: [10, 7, 8, 6], scale: 1.04 } },
+    { id: 'mail', name: '邮件感', width: 5, height: 6, description: '低一些的信封轮廓，折边和斜切角留在贴图外。', solid: { inset: [7, 7, 8, 7], scale: 0.93 } },
+    { id: 'map', name: '地图感', width: 6, height: 7, description: '较宽的折叠地图，四边露出手风琴式折页。', solid: { inset: [6, 7, 10, 7], scale: 0.96 } },
+    { id: 'script', name: '剧本夹', width: 8, height: 11, description: '长版稿夹，左边三枚装订钉，右边露出稿纸层。', solid: { inset: [6, 8, 10, 11], scale: 1.06 } },
 ];
 
 const KEYS = {
@@ -596,7 +580,9 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
         ? savedShelfBooks : DEFAULT_SHELF_BOOKS;
     state.shelfCapacity = null;
     clearBookSelection();
-    state.bookModel = bookModelOf(readSetting('bookModel', 'classic')).id;
+    const savedBookModel = readSetting('bookModel', 'classic');
+    state.bookModel = bookModelOf(savedBookModel).id;
+    if (savedBookModel === 'scroll') writeSetting('bookModel', state.bookModel);
     state.bookModelOverrides = Object.assign(Object.create(null), readJson(KEYS.bookModelOverrides, {}));
     const savedOrder = readJson(KEYS.bookOrder, []);
     state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
@@ -670,12 +656,13 @@ function watchShelf() {
         }
         return refreshBooks();
     }));
-    // 主题换了 -> 重新推导原有书架配色，并更新实体书模和弹窗共用的色板
+    // 主题换了 -> 重算书架和书模预览共用的封面色。
     adapter.onThemeChanged?.(ifShelf(() => {
         paletteCache = { key: '', list: null }; // 主题换了，色板必须重算
         applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
+        portal?.querySelector('.wbv-modal-model')?.dispatchEvent(new Event('wbv-theme-changed'));
     }));
 }
 
@@ -1187,63 +1174,81 @@ function saveBookModelOverride(name, modelId) {
     return true;
 }
 
-function solidBookFrameHtml(modelId) {
-    const paint = (part) => `url(#wbv-solid-paint-${part})`;
-    return `<svg class="wbv-solid-frame" viewBox="0 0 100 140" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
-        ${SOLID_BOOK_FRAMES[modelId](paint)}
-        <path d="M12.5 13.5h81v113h-81Z" fill="var(--wbv-solid-paper)" stroke="var(--wbv-solid-seam)" stroke-width=".75"/>
+function bookFrameShape(model) {
+    const ratio = model.width / model.height;
+    if (!model.solid) return ratio;
+    const [top, right, bottom, left] = model.solid.inset;
+    // 外框给造型留边，但贴图区必须和裁切器标示的宽高比完全相同。
+    return ratio * (100 - top - bottom) / (100 - left - right);
+}
+
+function solidBookFrameHtml(model, color) {
+    const prefix = ensureSolidBookPaints(color);
+    const paint = (part) => `url(#${prefix}-${part})`;
+    return `<svg class="wbv-solid-frame" viewBox="0 0 100 140" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+        ${SOLID_BOOK_FRAMES[model.id](paint)}
     </svg>`;
 }
 
-// 每个页面只放一份渐变和纸层定义；封面重绘复用它们，避免预览与书架出现重复 ID。
-function ensureSolidBookPaints() {
-    if (document.getElementById('wbv-solid-paints')) return;
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    svg.id = 'wbv-solid-paints';
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('focusable', 'false');
-    svg.setAttribute('width', '0');
-    svg.setAttribute('height', '0');
-    svg.style.position = 'absolute';
-    svg.style.pointerEvents = 'none';
-    svg.innerHTML = `<defs>
-        <linearGradient id="wbv-solid-paint-board" x2="100%" y2="100%">
+// SVG 渐变不会从引用者继承颜色：以旧书模已有的封面色分组，每种色值只定义一次。
+function ensureSolidBookPaints(color) {
+    const prefix = `wbv-solid-paint-${color.slice(1)}`;
+    if (document.getElementById(prefix)) return prefix;
+    let svg = document.getElementById('wbv-solid-paints');
+    if (!svg) {
+        svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.id = 'wbv-solid-paints';
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        svg.setAttribute('width', '0');
+        svg.setAttribute('height', '0');
+        svg.style.position = 'absolute';
+        svg.style.pointerEvents = 'none';
+        document.body.appendChild(svg);
+    }
+    const defs = document.createElementNS(svg.namespaceURI, 'defs');
+    defs.id = prefix;
+    defs.style.setProperty('--wbv-c', color);
+    defs.innerHTML = `
+        <linearGradient id="${prefix}-board" x2="100%" y2="100%">
             <stop stop-color="var(--wbv-solid-shell-light)"/>
-            <stop offset=".55" stop-color="var(--wbv-solid-shell)"/>
+            <stop offset=".28" stop-color="var(--wbv-solid-shell)"/>
+            <stop offset=".78" stop-color="var(--wbv-solid-shell)"/>
             <stop offset="1" stop-color="var(--wbv-solid-seam)"/>
         </linearGradient>
-        <linearGradient id="wbv-solid-paint-roll">
+        <linearGradient id="${prefix}-roll">
             <stop stop-color="var(--wbv-solid-deep)"/>
-            <stop offset=".23" stop-color="var(--wbv-solid-shell)"/>
-            <stop offset=".40" stop-color="var(--wbv-solid-page)"/>
-            <stop offset=".62" stop-color="var(--wbv-solid-shell-light)"/>
-            <stop offset="1" stop-color="var(--wbv-solid-seam)"/>
+            <stop offset=".18" stop-color="var(--wbv-solid-shell-light)"/>
+            <stop offset=".46" stop-color="var(--wbv-solid-shell)"/>
+            <stop offset=".85" stop-color="var(--wbv-solid-seam)"/>
+            <stop offset="1" stop-color="var(--wbv-solid-deep)"/>
         </linearGradient>
-        <linearGradient id="wbv-solid-paint-metal" x2="12%" y2="100%">
+        <linearGradient id="${prefix}-metal" x2="12%" y2="100%">
             <stop stop-color="var(--wbv-solid-page-hi)"/>
             <stop offset=".43" stop-color="var(--wbv-solid-page)"/>
             <stop offset=".50" stop-color="var(--wbv-solid-metal)"/>
             <stop offset="1" stop-color="var(--wbv-solid-page-shadow)"/>
         </linearGradient>
-        <pattern id="wbv-solid-paint-pages" width="4" height="2.6" patternUnits="userSpaceOnUse">
-            <path fill="var(--wbv-solid-page)" d="M0 0h4v2.6H0Z"/>
-            <path d="M0 .5h4" stroke="var(--wbv-solid-page-shadow)" stroke-width=".65"/>
-            <path d="M0 1.5h4" stroke="var(--wbv-solid-page-hi)" stroke-width=".45"/>
-        </pattern>
-    </defs>`;
-    const theme = root?.style.getPropertyValue('--wbv-solid-theme') || portal?.style.getPropertyValue('--wbv-solid-theme');
-    if (theme) svg.style.setProperty('--wbv-solid-theme', theme);
-    document.body.appendChild(svg);
+        <pattern id="${prefix}-pages" width="4" height="2.8" patternUnits="userSpaceOnUse">
+            <path fill="var(--wbv-solid-page)" d="M0 0h4v2.8H0Z"/>
+            <path d="M0 .4h4" stroke="var(--wbv-solid-page-shadow)" stroke-width=".8"/>
+            <path d="M0 1.35h4" stroke="var(--wbv-solid-page-hi)" stroke-width=".55"/>
+        </pattern>`;
+    svg.appendChild(defs);
+    return prefix;
 }
 
 function bookFaceHtml(model, { className = '', color, cover, tint } = {}) {
     // 新款不在用户图片上叠色；原有五款保留原本的自定义封面颜色行为。
     const coverTint = tint && !model.solid ? `linear-gradient(${tint}66, ${tint}66), ` : '';
     const image = cover ? `${coverTint}url('${cover}')` : '';
-    const style = `--wbv-book-ratio:${model.width} / ${model.height};--wbv-book-shape:${model.width / model.height};${color && !model.solid ? `--wbv-c:${color};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
-    if (model.solid) ensureSolidBookPaints();
-    const frame = model.solid ? solidBookFrameHtml(model.id) : '';
-    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}" style="${esc(style)}" aria-hidden="true">
+    const shape = bookFrameShape(model);
+    const ratio = model.solid ? shape : `${model.width} / ${model.height}`;
+    const faceColor = color || (model.solid ? themePalette()[0].base : '');
+    const solidStyle = model.solid ? `--wbv-solid-inset:${model.solid.inset.map((n) => `${n}%`).join(' ')};--wbv-solid-scale:${model.solid.scale};` : '';
+    const style = `--wbv-book-ratio:${ratio};--wbv-book-shape:${shape};${solidStyle}${faceColor ? `--wbv-c:${faceColor};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
+    const frame = model.solid ? solidBookFrameHtml(model, faceColor) : '';
+    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}"${model.solid && cover ? ' data-has-cover' : ''} style="${esc(style)}" aria-hidden="true">
         ${frame}<span class="wbv-book-cover">${model.decoration || ''}</span>
     </span>`;
 }
@@ -2227,7 +2232,7 @@ function spineBookHtml(book, slice) {
     const model = effectiveBookModel(book.name);
     const palette = paletteOf(book.name, slice);
     return `<button class="wbv-shelf-book" type="button" data-book="${esc(book.name)}"
-        style="--h:${height}px;--wbv-face-width:${height * model.width / model.height}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
+        style="--h:${height}px;--wbv-face-width:${height * bookFrameShape(model) * (model.solid?.scale ?? 1)}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}" aria-label="${esc(book.name)}">
         <span class="wbv-spine" aria-hidden="true">
             ${sideDotHtml(book.name, 'wbv-spine-dot')}
@@ -4539,12 +4544,17 @@ function chooseBookModel(bookName = null) {
     const position = get('position');
     const error = get('error');
     const sampleBook = bookName ?? state.selected;
-    const sample = sampleBook ? bookCoverOptions(sampleBook) : {};
     let index = BOOK_MODELS.indexOf(current);
+
+    const paintPreview = () => {
+        const sample = sampleBook ? bookCoverOptions(sampleBook) : { color: themePalette()[0].base };
+        preview.innerHTML = bookFaceHtml(BOOK_MODELS[index], { ...sample, className: 'wbv-model-sample' });
+    };
+    body.addEventListener('wbv-theme-changed', paintPreview);
 
     const render = () => {
         const model = BOOK_MODELS[index];
-        preview.innerHTML = bookFaceHtml(model, { ...sample, className: 'wbv-model-sample' });
+        paintPreview();
         name.textContent = model.name;
         ratio.textContent = `封面比例（宽 : 高）：${model.width}:${model.height}`;
         description.textContent = model.description;
