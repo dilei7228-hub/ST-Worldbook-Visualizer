@@ -265,8 +265,6 @@ const KEYS = {
     groups: 'wbv1:groups',
     entryGroups: 'wbv1:entry-groups',
     bookOrder: 'wbv1:book-order',
-    pinned: 'wbv1:pinned',
-    bookEdited: 'wbv1:book-edited',
     bookModelOverrides: 'wbv1:book-model-overrides',
     settings: 'wbv1:settings',
 };
@@ -279,7 +277,7 @@ const state = {
     hasChat: false,
     hasCharacter: false,
     chatOnly: false,
-    shelfGroup: null,
+    globalOnly: false,
     selected: null,
     selectedData: null,
     selectedLoading: false,
@@ -304,9 +302,7 @@ const state = {
     groups: {},
     entryGroups: {},
     activeGroup: null,
-    groupPanel: null,
-    pinned: [],
-    bookEdited: Object.create(null),
+    showGroups: false,
     originalSettings: false,
     pendingRename: null,
     reader: {
@@ -550,9 +546,9 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.hasChat = false;
     state.hasCharacter = false;
     state.chatOnly = false;
-    state.shelfGroup = null;
+    state.globalOnly = false;
     state.activeGroup = null;
-    state.groupPanel = null;
+    state.showGroups = false;
     state.query = '';
     state.page = 0;
     state.reader.open = false;
@@ -573,11 +569,6 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.bookModelOverrides = Object.assign(Object.create(null), readJson(KEYS.bookModelOverrides, {}));
     const savedOrder = readJson(KEYS.bookOrder, []);
     state.bookOrder = Array.isArray(savedOrder) ? savedOrder : [];
-    const savedPinned = readJson(KEYS.pinned, []);
-    state.pinned = Array.isArray(savedPinned)
-        ? [...new Set(savedPinned.filter((name) => typeof name === 'string' && name))]
-        : [];
-    state.bookEdited = Object.assign(Object.create(null), readJson(KEYS.bookEdited, {}));
     state.pendingRename = null;
     state.sorting = false;
     state.sortMode = null;
@@ -803,7 +794,10 @@ function mountShelfSettings() {
     control.innerHTML = `
         <button type="button" class="wbv-settings-button" aria-label="书架设置" title="书架设置"
             aria-controls="wbv-settings-panel" aria-expanded="false">
-            ![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LWdlYXIiIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJjdXJyZW50Q29sb3IiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIGFyaWEtaGlkZGVuPSJ0cnVlIiBmb2N1c2FibGU9ImZhbHNlIiBoZWlnaHQ9IjI0Ij4KICAgICAgICAgICAgICAgIDxwYXRoIGQ9Ik0xMCAyLjc1aDRsLjQ1IDIuNTVjLjY4LjI0IDEuMzEuNiAxLjg4IDEuMDRsMi40LS45IDIgMy40Ni0xLjk3IDEuNjVhNyA3IDAgMCAxIDAgMi45bDEuOTcgMS42NS0yIDMuNDYtMi40LS45Yy0uNTcuNDQtMS4yLjgtMS44OCAxLjA0TDE0IDIxLjI1aC00bC0uNDUtMi41NWE3IDcgMCAwIDEtMS44OC0xLjA0bC0yLjQuOS0yLTMuNDYgMS45Ny0xLjY1YTcgNyAwIDAgMSAwLTIuOUwzLjI3IDguOWwyLTMuNDYgMi40LjljLjU3LS40NCAxLjItLjggMS44OC0xLjA0TDEwIDIuNzVaIi8+CiAgICAgICAgICAgICAgICA8Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSIzIi8+CiAgICAgICAgICAgIDwvc3ZnPg==)
+            <svg class="wbv-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+                <path d="M10 2.75h4l.45 2.55c.68.24 1.31.6 1.88 1.04l2.4-.9 2 3.46-1.97 1.65a7 7 0 0 1 0 2.9l1.97 1.65-2 3.46-2.4-.9c-.57.44-1.2.8-1.88 1.04L14 21.25h-4l-.45-2.55a7 7 0 0 1-1.88-1.04l-2.4.9-2-3.46 1.97-1.65a7 7 0 0 1 0-2.9L3.27 8.9l2-3.46 2.4.9c.57-.44 1.2-.8 1.88-1.04L10 2.75Z"/>
+                <circle cx="12" cy="12" r="3"/>
+            </svg>
         </button>
         <section id="wbv-settings-panel" class="wbv-settings-panel" aria-label="书架设置" hidden>
             <strong>书架设置</strong>
@@ -911,12 +905,11 @@ function shellHtml() {
         <button class="wbv-chip" type="button" data-act="create">＋ 创建</button>
         <button class="wbv-chip" type="button" data-act="import">导入</button>
         <button class="wbv-chip" type="button" data-act="export">导出</button>
-        <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格模式</button>
-        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">回到原版</button>
+        <button class="wbv-chip" type="button" data-act="mode" data-role="mode-btn">网格</button>
+        <button class="wbv-chip" type="button" data-act="original" data-role="original-btn">原版</button>
         <button class="wbv-chip" type="button" data-act="book-model" aria-haspopup="dialog">全局书模</button>
         <button class="wbv-chip" type="button" data-act="manage-book-groups" aria-haspopup="dialog">管理分组</button>
-        <button class="wbv-chip" type="button" data-act="group-panel" data-panel="personal" aria-controls="wbv-group-strip" aria-expanded="false">个人分组</button>
-        <button class="wbv-chip" type="button" data-act="group-panel" data-panel="shelf" aria-controls="wbv-group-strip" aria-expanded="false">书架分组</button>
+        <button class="wbv-chip" type="button" data-act="view-groups" aria-controls="wbv-group-strip" aria-expanded="false">查看分组</button>
         <button class="wbv-chip wbv-chat-filter" type="button" data-act="chat-books" data-role="chat-filter" aria-pressed="false" title="请先打开一个聊天" disabled>本窗口世界书</button>
         <button class="wbv-chip" type="button" data-act="sort" aria-pressed="false" aria-describedby="wbv-sort-hint">编辑排序</button>
     </div>
@@ -925,7 +918,6 @@ function shellHtml() {
             <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="swap" aria-pressed="false">书籍对换</button>
             <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="after" aria-pressed="false">插入书后</button>
             <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="before" aria-pressed="false">插入书前</button>
-            <button class="wbv-chip" type="button" data-act="sort-mode" data-mode="pin" aria-pressed="false">置顶</button>
             <button class="wbv-chip" type="button" data-act="shelf-book-count" aria-haspopup="dialog" hidden>每层书量</button>
         </div>
         <div id="wbv-sort-hint" role="status" aria-live="polite"></div>
@@ -1176,7 +1168,9 @@ function bookFrameShape(model) {
 function solidBookFrameHtml(model, color) {
     const prefix = ensureSolidBookPaints(color);
     const paint = (part) => `url(#${prefix}-${part})`;
-    return `![svg](data:image/svg+xml;base64,PHN2ZyBjbGFzcz0id2J2LXNvbGlkLWZyYW1lIiB2aWV3Qm94PSIwIDAgMTAwIDE0MCIgcHJlc2VydmVBc3BlY3RSYXRpbz0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIiBhcmlhLWhpZGRlbj0idHJ1ZSIgZm9jdXNhYmxlPSJmYWxzZSIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxNDAiPgogICAgICAgICR7U09MSURfQk9PS19GUkFNRVNbbW9kZWwuaWRdKHBhaW50KX0KICAgIDwvc3ZnPg==)`;
+    return `<svg class="wbv-solid-frame" viewBox="0 0 100 140" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+        ${SOLID_BOOK_FRAMES[model.id](paint)}
+    </svg>`;
 }
 
 // SVG 渐变不会从引用者继承颜色：以旧书模已有的封面色分组，每种色值只定义一次。
@@ -1259,19 +1253,6 @@ function pruneGroups() {
     }
     // 空分组也是有效分组，只能在「管理分组」里显式删除。
     if (changed && writeJson(KEYS.groups, next)) state.groups = next;
-    const pinned = state.pinned.filter((name) => names.has(name));
-    if (pinned.length !== state.pinned.length) {
-        state.pinned = pinned;
-        writeJson(KEYS.pinned, state.pinned);
-    }
-    let editedChanged = false;
-    for (const name of Object.keys(state.bookEdited)) {
-        if (!names.has(name)) {
-            delete state.bookEdited[name];
-            editedChanged = true;
-        }
-    }
-    if (editedChanged) writeJson(KEYS.bookEdited, state.bookEdited);
 }
 
 function loadEntryGroups() {
@@ -1341,14 +1322,6 @@ function renameVisuals(oldName, newName) {
     writeJson(KEYS.covers, state.covers);
     writeJson(KEYS.entryGroups, state.entryGroups);
     writeJson(KEYS.groups, state.groups);
-    if (Object.hasOwn(state.bookEdited, oldName)) {
-        move(state.bookEdited);
-        writeJson(KEYS.bookEdited, state.bookEdited);
-    }
-    if (state.pinned.includes(oldName)) {
-        state.pinned = state.pinned.map((name) => (name === oldName ? newName : name));
-        writeJson(KEYS.pinned, state.pinned);
-    }
     if (state.bookOrder.includes(oldName)) {
         state.bookOrder = state.bookOrder.filter((name) => name !== newName).map((name) => name === oldName ? newName : name);
         if (!state.orderDirty) writeJson(KEYS.bookOrder, state.bookOrder);
@@ -1428,76 +1401,13 @@ function groupsOfBook(name) {
     return Object.keys(state.groups).filter((group) => (state.groups[group] || []).includes(name));
 }
 
-/* 书架分组：按世界书的绑定与编辑状态自动归类，不依赖个人标签。 */
-const SHELF_GROUPS = [
-    { id: 'recent', label: '最近编辑' },
-    { id: 'global', label: '全局书' },
-    { id: 'on', label: '已开启' },
-    { id: 'off', label: '未开启' },
-    { id: 'character', label: '角色书' },
-    { id: 'chat', label: '聊天书' },
-];
-const RECENT_EDITED_LIMIT = 5;
-
-function bookEditTime(name) {
-    const value = Number(state.bookEdited?.[name]);
-    return Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-/** 任一绑定（全局、角色、聊天）都算「已开启」。 */
-function bookIsBound(name) {
-    const binding = bindingsFor(name);
-    return binding.global || binding.characters.some((character) => character.roleBook)
-        || Boolean(binding.chatName) || Boolean(chatBookSearch?.books?.has(name));
-}
-
-function bookIsCharacterBook(name) {
-    return bindingsFor(name).characters.some((character) => character.roleBook);
-}
-
-function bookIsChatBook(name) {
-    return Boolean(bindingsFor(name).chatName) || Boolean(chatBookSearch?.books?.has(name));
-}
-
-function matchesShelfGroup(name, group) {
-    switch (group) {
-        case 'recent': return bookEditTime(name) > 0;
-        case 'global': return bindingsFor(name).global;
-        case 'on': return bookIsBound(name);
-        case 'off': return !bookIsBound(name);
-        case 'character': return bookIsCharacterBook(name);
-        case 'chat': return bookIsChatBook(name);
-        default: return true;
-    }
-}
-
-/** 置顶书始终排在列表最前，顺序由 state.pinned 决定；其余书保持原顺序。 */
-function applyPinnedOrder(books) {
-    if (!state.pinned.length) return books;
-    const order = new Map(state.pinned.map((name, index) => [name, index]));
-    const pinned = [];
-    const rest = [];
-    for (const book of books) (order.has(book.name) ? pinned : rest).push(book);
-    if (!pinned.length) return books;
-    pinned.sort((a, b) => order.get(a.name) - order.get(b.name));
-    return [...pinned, ...rest];
-}
-
-/** 记录本机的世界书编辑时间，供「最近编辑」分组排序。 */
-function markBookEdited(name) {
-    if (!name) return;
-    state.bookEdited[name] = Date.now();
-    writeJson(KEYS.bookEdited, state.bookEdited);
-}
-
 function bookIsInScope(name) {
     const binding = bindingsFor(name);
-    if (state.shelfGroup && !matchesShelfGroup(name, state.shelfGroup)) return false;
-    return !state.chatOnly || usageIsOn(binding);
+    return (!state.globalOnly || binding.global) && (!state.chatOnly || usageIsOn(binding));
 }
 
 function booksInScope() {
-    return state.shelfGroup || state.chatOnly ? state.books.filter((book) => bookIsInScope(book.name)) : state.books;
+    return state.globalOnly || state.chatOnly ? state.books.filter((book) => bookIsInScope(book.name)) : state.books;
 }
 
 const searchKey = (value) => String(value ?? '').trim().toLowerCase();
@@ -1544,16 +1454,12 @@ function cancelChatBookSearch() {
 function queueChatBookSearch(force = false) {
     if (!shelfIsActive()) return;
     const query = searchKey(state.query);
-    // 普通搜索只扫描名称匹配的角色；展开「书架分组」或选中「聊天书」且没有搜索词时，
-    // 扫描全部角色的聊天，这样角色书/聊天书和已开启计数才完整。
-    const allChats = !query && (state.shelfGroup === 'chat' || state.groupPanel === 'shelf');
-    const request = query ? adapter.getCharacterSearch?.(query)
-        : allChats ? adapter.getCharacterSearch?.('') : null;
+    const request = query ? adapter.getCharacterSearch?.(query) : null;
     if (!request?.targets?.length || !adapter.loadCharacterChatBooks) {
         cancelChatBookSearch();
         return;
     }
-    const key = JSON.stringify([allChats, request.currentAvatar, request.currentChat,
+    const key = JSON.stringify([request.currentAvatar, request.currentChat,
         request.targets.map(({ avatar, name }) => [avatar, name])]);
     if (!force && chatBookSearch?.key === key) return;
     cancelChatBookSearch();
@@ -1576,7 +1482,6 @@ function queueChatBookSearch(force = false) {
             if (root && chatBookSearch === pending) {
                 pending.loading = false;
                 snapshotCharacterBooks();
-                renderGroups();
                 renderShelfSelection();
                 if (state.reader.open) renderReaderHead();
             }
@@ -1725,20 +1630,17 @@ function characterBookCleanupDialog(characterName, items) {
 }
 
 function currentList() {
-    let books = booksInScope();
+    const books = booksInScope();
     const query = searchKey(state.query);
     if (query) {
-        books = books.filter(({ name }) => searchKey(name).includes(query)
+        return books.filter(({ name }) => searchKey(name).includes(query)
             || bindingsFor(name).characters.some((character) => searchKey(character.name).includes(query))
             || chatBookSearch?.books.has(name));
-    } else if (state.activeGroup) {
-        books = books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
     }
-    if (state.shelfGroup === 'recent') {
-        books = books.slice().sort((a, b) => bookEditTime(b.name) - bookEditTime(a.name));
-        if (!query) books = books.slice(0, RECENT_EDITED_LIMIT);
+    if (state.activeGroup) {
+        return books.filter((book) => (state.groups[state.activeGroup] || []).includes(book.name));
     }
-    return applyPinnedOrder(books);
+    return books;
 }
 
 function clearBookSelection() {
@@ -1760,12 +1662,11 @@ function renderShelfSelection() {
     renderShelf();
 }
 
-function setShelfGroup(group) {
+function setGlobalFilter(enabled) {
     clearSortSelection();
-    state.shelfGroup = group || null;
+    state.globalOnly = enabled;
     state.activeGroup = null;
     state.page = 0;
-    queueChatBookSearch();
     renderGroups();
     renderShelfSelection();
 }
@@ -2051,7 +1952,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
         state.activeGroup = null;
     }
 
-    if (state.chatOnly || state.shelfGroup) reconcileScopedSelection();
+    if (state.chatOnly || state.globalOnly) reconcileScopedSelection();
     const shouldLoad = state.selected && (loadSelected || previous !== state.selected || !state.selectedData);
     if (shouldLoad) {
         await loadSelectedData();
@@ -2151,7 +2052,7 @@ function renderTop() {
 
 function renderToolbar() {
     if (refs.modeBtn) {
-        refs.modeBtn.textContent = state.mode === 'grid' ? '书架模式' : '网格模式';
+        refs.modeBtn.textContent = state.mode === 'grid' ? '书架' : '网格';
     }
     if (refs.chatFilter) {
         refs.chatFilter.disabled = !state.hasChat;
@@ -2164,42 +2065,28 @@ function renderToolbar() {
 
 function renderGroups() {
     if (!refs.groupStrip) return;
-    const panel = state.groupPanel;
-    refs.groupStrip.classList.toggle('show', Boolean(panel));
-    for (const button of root.querySelectorAll('[data-act="group-panel"]')) {
-        const active = button.dataset.panel === panel;
-        button.classList.toggle('active', active);
-        button.setAttribute('aria-expanded', String(active));
-    }
-    if (!panel) {
+    refs.groupStrip.classList.toggle('show', state.showGroups);
+    root.querySelector('[data-act="view-groups"]')?.setAttribute('aria-expanded', String(state.showGroups));
+    if (!state.showGroups) {
         refs.groupStrip.innerHTML = '';
         return;
     }
 
-    const chips = [];
-    if (panel === 'personal') {
-        const names = Object.keys(state.groups);
-        const all = !state.activeGroup && !state.shelfGroup;
-        chips.push(`<button class="wbv-group-chip ${all ? 'active' : ''}" type="button" data-act="filter-group" data-group="" aria-pressed="${all}">全部 <small>${state.books.length}</small></button>`);
-        for (const group of names) {
+    const names = Object.keys(state.groups);
+    const all = !state.activeGroup && !state.globalOnly;
+    const totalGlobals = state.books.filter(({ name }) => bindingsFor(name).global).length;
+    const chips = [
+        `<button class="wbv-group-chip ${all ? 'active' : ''}" type="button" data-act="filter-group" data-group="" aria-pressed="${all}">全部 <small>${state.books.length}</small></button>`,
+        `<button class="wbv-group-chip ${state.globalOnly ? 'active' : ''}" type="button" data-act="filter-globals" aria-pressed="${state.globalOnly}">全局书 <small>${totalGlobals}</small></button>`,
+        ...names.map((group) => {
             const count = (state.groups[group] || []).length;
             const active = state.activeGroup === group;
-            chips.push(`<button class="wbv-group-chip ${active ? 'active' : ''}" type="button" data-act="filter-group" data-group="${esc(group)}" aria-pressed="${active}">${esc(group)} <small>${count}</small></button>`);
-        }
-        if (!names.length) {
-            chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有个人分组，点「管理分组」添加</span>');
-        }
-    } else {
-        const counts = Object.create(null);
-        for (const { id } of SHELF_GROUPS) counts[id] = 0;
-        for (const book of state.books) {
-            for (const { id } of SHELF_GROUPS) if (matchesShelfGroup(book.name, id)) counts[id]++;
-        }
-        if (counts.recent > RECENT_EDITED_LIMIT) counts.recent = RECENT_EDITED_LIMIT;
-        for (const { id, label } of SHELF_GROUPS) {
-            const active = state.shelfGroup === id;
-            chips.push(`<button class="wbv-group-chip ${active ? 'active' : ''}" type="button" data-act="filter-shelf" data-group="${id}" aria-pressed="${active}">${label} <small>${counts[id]}</small></button>`);
-        }
+            return `<button class="wbv-group-chip ${active ? 'active' : ''}" type="button" data-act="filter-group" data-group="${esc(group)}" aria-pressed="${active}">${esc(group)} <small>${count}</small></button>`;
+        }),
+    ];
+
+    if (!names.length) {
+        chips.push('<span class="wbv-group-chip" style="opacity:.6;cursor:default">还没有分组，点「管理分组」添加</span>');
     }
 
     const html = chips.join('');
@@ -2235,9 +2122,8 @@ function renderShelf() {
     if (refs.shelfLabel) {
         const searchStatus = chatBookSearch?.loading ? ' · 正在查找聊天书'
             : chatBookSearch?.failed ? ' · 部分聊天书未能读取' : '';
-        if (state.shelfGroup) {
-            const group = SHELF_GROUPS.find((item) => item.id === state.shelfGroup);
-            refs.shelfLabel.textContent = `${group ? group.label : '分组'} · ${list.length} 本${searchStatus}`;
+        if (state.globalOnly) {
+            refs.shelfLabel.textContent = `全局书 · ${list.length} 本${searchStatus}`;
         } else if (state.chatOnly) {
             refs.shelfLabel.textContent = `本窗口世界书 · ${list.length} 本${searchStatus}`;
         } else if (state.query.trim()) {
@@ -2259,17 +2145,8 @@ function renderShelf() {
     } else if (!list.length) {
         if (chatBookSearch?.loading) {
             content = '<div class="wbv-empty">正在查找聊天书…</div>';
-        } else if (state.shelfGroup === 'global') {
+        } else if (state.globalOnly) {
             const message = booksInScope().length ? '没有符合关键词的全局书。' : '尚未开启全局书。';
-            content = `<div class="wbv-empty">${message}</div>`;
-        } else if (state.shelfGroup === 'recent') {
-            const message = state.query.trim() ? '没有符合关键词的最近编辑世界书。'
-                : '还没有编辑记录。修改并保存任意世界书后，最近编辑的 5 本会显示在这里。';
-            content = `<div class="wbv-empty">${message}</div>`;
-        } else if (state.shelfGroup) {
-            const group = SHELF_GROUPS.find((item) => item.id === state.shelfGroup);
-            const label = group ? group.label : '分组';
-            const message = state.query.trim() ? `没有符合关键词的${label}。` : `「${label}」里还没有世界书。`;
             content = `<div class="wbv-empty">${message}</div>`;
         } else if (state.chatOnly) {
             const message = booksInScope().length ? '没有符合当前搜索或分组条件的世界书。' : '当前聊天没有绑定或全局开启的世界书。';
@@ -2340,18 +2217,12 @@ function spineBookHtml(book, slice) {
     return `<button class="wbv-shelf-book" type="button" data-book="${esc(book.name)}"
         style="--h:${height}px;--wbv-face-width:${height * bookFrameShape(model) * (model.solid?.scale ?? 1)}px;--wbv-c:${spineColor(book.name, slice)};--wbv-c2:${spineDeep(book.name, slice)};--wbv-spine-ink:${palette.ink}"
         title="${esc(book.name)}" aria-label="${esc(book.name)}">
-        ${pinMarkHtml(book.name)}
         <span class="wbv-spine" aria-hidden="true">
             ${sideDotHtml(book.name, 'wbv-spine-dot')}
             <span class="wbv-spine-title">${esc(book.name)}</span>
         </span>
         <span class="wbv-shelf-front" aria-hidden="true"></span>
     </button>`;
-}
-
-function pinMarkHtml(name) {
-    if (!state.pinned.includes(name)) return '';
-    return '<span class="wbv-pin-mark" title="已置顶" aria-hidden="true">顶</span>';
 }
 
 function sideDotHtml(name, position) {
@@ -2365,7 +2236,6 @@ function gridBookHtml(book, slice) {
     const status = enabled ? '开启' : '未开启';
     return `<button class="wbv-bookcard" type="button" data-book="${esc(book.name)}"
         title="${esc(book.name)}" aria-label="${esc(book.name)} · ${status}">
-        ${pinMarkHtml(book.name)}
         ${face}
         <span class="wbv-book-caption">
             <span class="wbv-book-label">${esc(book.name)}</span>
@@ -2494,9 +2364,6 @@ function renderSortControls(list = currentList()) {
 
     let hint;
     if (!mode) hint = '先选择排序方式。';
-    else if (mode === 'pin') hint = state.pinned.length
-        ? '点选一本书置顶或取消置顶。已置顶的书固定在书架最顶部，可点选两本置顶书对换来决定谁在最顶。'
-        : '点选一本书置顶。已置顶的书固定在书架最顶部，可置顶多本。';
     else if (list.length < 2) hint = '当前列表至少需要两本书才能排序。';
     else if (source === null) hint = mode === 'swap' ? '点选第一本书。' : '点选要移动的书。';
     else if (mode === 'swap') hint = `已选「${source}」，再点另一本书进行对换，可翻层选择。`;
@@ -2511,7 +2378,7 @@ function renderSortControls(list = currentList()) {
 }
 
 function setSortMode(mode) {
-    if (!state.sorting || !['swap', 'after', 'before', 'pin'].includes(mode) || state.sortMode === mode) return;
+    if (!state.sorting || !['swap', 'after', 'before'].includes(mode) || state.sortMode === mode) return;
     state.sortMode = mode;
     clearSortSelection();
     renderSortControls();
@@ -2519,12 +2386,7 @@ function setSortMode(mode) {
 
 function chooseSortBook(name) {
     const list = currentList();
-    if (!state.sortMode || !list.some((book) => book.name === name)) return;
-    if (state.sortMode === 'pin') {
-        togglePinnedBook(name);
-        return;
-    }
-    if (list.length < 2) return;
+    if (!state.sortMode || list.length < 2 || !list.some((book) => book.name === name)) return;
     if (state.sortSource === null) {
         state.sortSource = name;
     } else if (state.sortSource === name) {
@@ -2536,72 +2398,31 @@ function chooseSortBook(name) {
     renderSortControls(list);
 }
 
-function togglePinnedBook(name) {
-    if (!state.books.some((book) => book.name === name)) return;
-    const previous = state.pinned.slice();
-    const pinned = state.pinned.includes(name);
-    state.pinned = pinned ? state.pinned.filter((item) => item !== name) : [name, ...state.pinned];
-    if (!writeJson(KEYS.pinned, state.pinned)) {
-        state.pinned = previous;
-        toast('置顶状态未保存，请检查浏览器存储后重试');
-        return;
-    }
-    state.page = pageOfBook(name);
-    renderShelf();
-    [...refs.shelfZone.querySelectorAll('[data-book]')]
-        .find((item) => item.dataset.book === name)?.focus({ preventScroll: true });
-    toast(pinned ? `已取消置顶「${name}」` : `已置顶「${name}」`);
-}
-
 // 只重排当前筛选结果占用的槽位，不移动搜索、分组或聊天筛选以外的书。
-// 置顶书自成一个顶部区块：置顶书之间可以排序，普通书只能在普通区块内排序，不能插到置顶书前面。
 function applySortOrder(targetName, visibleBooks) {
     const { sortMode: position, sortSource: sourceName } = state;
-    const pinnedSet = new Set(state.pinned);
-    const sourcePinned = pinnedSet.has(sourceName);
-    if (sourcePinned !== pinnedSet.has(targetName)) {
-        clearSortSelection();
-        renderSortControls(visibleBooks);
-        toast(sourcePinned ? '置顶书只能和置顶书排序' : '普通书不能排到置顶书前面，请先置顶它');
-        return;
-    }
-    const visibleNames = visibleBooks.map((book) => book.name);
-    const blockNames = sourcePinned
-        ? visibleNames.filter((name) => pinnedSet.has(name))
-        : visibleNames.filter((name) => !pinnedSet.has(name));
-    const from = blockNames.indexOf(sourceName);
-    const to = blockNames.indexOf(targetName);
+    const list = visibleBooks.slice();
+    const from = list.findIndex((book) => book.name === sourceName);
+    const to = list.findIndex((book) => book.name === targetName);
     if (from < 0 || to < 0 || from === to) return;
 
     if (position === 'swap') {
-        [blockNames[from], blockNames[to]] = [blockNames[to], blockNames[from]];
+        [list[from], list[to]] = [list[to], list[from]];
     } else {
         const index = to - Number(from < to) + Number(position === 'after');
         if (index === from) {
             clearSortSelection();
-            renderSortControls(visibleBooks);
+            renderSortControls(list);
             [...refs.sortModeButtons].find((button) => button.dataset.mode === position)?.focus({ preventScroll: true });
             toast('书籍已在所选位置，顺序未改变');
             return;
         }
-        blockNames.splice(index, 0, blockNames.splice(from, 1)[0]);
+        list.splice(index, 0, list.splice(from, 1)[0]);
     }
 
-    const orderedNames = sourcePinned
-        ? [...blockNames, ...visibleNames.filter((name) => !pinnedSet.has(name))]
-        : [...visibleNames.filter((name) => pinnedSet.has(name)), ...blockNames];
-    if (sourcePinned) {
-        // 只回填当前筛选里可见的置顶书，其余置顶书保持原位。
-        const blockSet = new Set(blockNames);
-        let cursor = 0;
-        state.pinned = state.pinned.map((name) => (blockSet.has(name) ? blockNames[cursor++] : name));
-        if (!writeJson(KEYS.pinned, state.pinned)) toast('置顶顺序未保存，请检查浏览器存储后重试');
-    }
-
-    const visible = new Set(orderedNames);
-    const byName = new Map(visibleBooks.map((book) => [book.name, book]));
+    const visible = new Set(list.map((book) => book.name));
     let i = 0;
-    state.books = state.books.map((book) => (visible.has(book.name) ? byName.get(orderedNames[i++]) : book));
+    state.books = state.books.map((book) => visible.has(book.name) ? list[i++] : book);
     state.bookOrder = state.books.map((book) => book.name);
     state.orderDirty = true;
     clearSortSelection();
@@ -3318,15 +3139,15 @@ function placeImportedBook(name) {
     state.bookOrder = state.books.map((item) => item.name);
     // 若正在手动排序，不提前提交原有的未保存调整。
     if (!state.orderDirty && !writeJson(KEYS.bookOrder, state.bookOrder)) toast('世界书已导入，但书架顺序未能保存');
-    if (state.activeGroup || state.shelfGroup || state.query) {
+    if (state.activeGroup || state.query) {
         state.activeGroup = null;
-        state.shelfGroup = null;
         state.query = '';
         refs.shelfSearch.value = '';
         cancelChatBookSearch();
         renderGroups();
     }
     if (state.chatOnly) state.chatOnly = false;
+    if (state.globalOnly && !bindingsFor(name).global) setGlobalFilter(false);
     renderToolbar();
 }
 
@@ -3348,7 +3169,7 @@ async function runBookManagement(operation, target) {
         const newName = importing ? name.name : name;
         if (newName && state.books.some((book) => book.name === newName)) {
             if (importing && name.isNew) placeImportedBook(newName);
-            if (state.shelfGroup && !matchesShelfGroup(newName, state.shelfGroup)) setShelfGroup(null);
+            if (state.globalOnly && !bindingsFor(newName).global) setGlobalFilter(false);
             await selectBook(newName);
         }
     } finally {
@@ -3454,38 +3275,27 @@ async function handleAction(action, el) {
         case 'manage-book-groups':
             openGroupManager('book', state.selected);
             return;
-        case 'group-panel': {
+        case 'view-groups':
             clearSortSelection();
-            const panel = el.dataset.panel === 'shelf' ? 'shelf' : 'personal';
-            const next = state.groupPanel === panel ? null : panel;
-            state.groupPanel = next;
-            if (next !== 'personal' && state.activeGroup) state.activeGroup = null;
-            if (next !== 'shelf' && state.shelfGroup) state.shelfGroup = null;
-            state.page = 0;
-            queueChatBookSearch();
-            renderGroups();
-            renderShelfSelection();
+            state.showGroups = !state.showGroups;
+            if (!state.showGroups && (state.globalOnly || state.activeGroup)) {
+                setGlobalFilter(false);
+            } else {
+                renderGroups();
+                renderShelf();
+            }
             return;
-        }
         case 'chat-books':
             refreshBindingStatus({ toggleChatFilter: true });
             return;
-        case 'filter-shelf':
-            clearSortSelection();
-            state.activeGroup = null;
-            // 再点一次当前分类回到「全部」。
-            state.shelfGroup = group && state.shelfGroup === group ? null : (group || null);
-            state.page = 0;
-            queueChatBookSearch();
-            renderGroups();
-            renderShelfSelection();
+        case 'filter-globals':
+            setGlobalFilter(true);
             return;
         case 'filter-group':
             clearSortSelection();
-            state.shelfGroup = null;
+            state.globalOnly = false;
             state.activeGroup = group || null;
             state.page = 0;
-            queueChatBookSearch();
             renderGroups();
             renderShelfSelection();
             return;
@@ -6117,7 +5927,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 console.warn('[WBV] 世界书已保存，原版目录刷新失败', error);
             }
         }
-        markBookEdited(name);
         return saved;
     }
 
@@ -6372,7 +6181,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!data?.entries?.[uid]) return null;
             delete data.entries[uid];
             await worldInfo.saveWorldInfo(name, data, true);
-            markBookEdited(name);
             return await worldInfo.loadWorldInfo(name);
         },
 
@@ -6384,7 +6192,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!name) return;
             if (!await preserveNativeEditor(() => worldInfo.createNewWorldInfo(name))) throw new Error('创建世界书失败');
             if (!worldNames().includes(name)) throw new Error('没有找到新建的世界书');
-            markBookEdited(name);
             toast(`已创建「${name}」`);
             return name;
         },
@@ -6442,7 +6249,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                     await saveAndVerifyBook(existing, data, (saved) => sameEntryValue(saved.entries, data.entries)
                         && sameEntryValue(saved.originalData, data.originalData));
                     if (added.length) await cleanUids(existing, added);
-                    markBookEdited(existing);
                     if (active()) toast(`已合并到「${existing}」：新增 ${added.length} 条，修改 ${modified.length} 条`);
                     return { name: existing, isNew: false };
                 } finally {
@@ -6466,7 +6272,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 : namesAfter.find((other) => !namesBefore.includes(other) && equalsIgnoreCaseAndAccents(other, name));
             if (!imported) return;
             worldInfo.worldInfoCache?.delete(imported);
-            markBookEdited(imported);
             return { name: imported, isNew: !existing && !namesBefore.includes(imported) };
         },
 
@@ -6525,7 +6330,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             await worldInfo.saveWorldInfo(copy, data, true);
             await worldInfo.updateWorldInfoList();
             if (!worldNames().includes(copy)) throw new Error('没有找到复制的世界书');
-            markBookEdited(copy);
             toast(`已复制为「${copy}」`);
             return copy;
         },
@@ -6586,7 +6390,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
                 }
             }
             await cleanUids(name, [uid]);
-            markBookEdited(name);
             return { data: saved, uid: String(uid) };
         },
 
