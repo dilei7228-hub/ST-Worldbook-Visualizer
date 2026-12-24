@@ -806,33 +806,6 @@
     box-shadow: 0 0 0 1px rgba(235, 240, 237, 0.25);
 }
 
-/* ---------- 置顶标记 ---------- */
-
-#wbv-root .wbv-shelf-book .wbv-pin-mark,
-#wbv-root .wbv-bookcard .wbv-pin-mark {
-    position: absolute;
-    top: -5px;
-    right: -5px;
-    z-index: 4;
-    display: grid;
-    place-items: center;
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    font-size: 9px;
-    font-weight: 700;
-    line-height: 1;
-    color: var(--wbv-ink);
-    background: var(--wbv-a2);
-    border: 1px solid var(--wbv-a3);
-    box-shadow: 0 3px 7px -3px var(--wbv-sh2);
-    pointer-events: none;
-}
-
-#wbv-root .wbv-bookcard {
-    position: relative;
-}
-
 /* ---------- 网格书模 ---------- */
 
 #wbv-root .wbv-grid {
