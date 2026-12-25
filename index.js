@@ -267,7 +267,7 @@ const KEYS = {
     bookOrder: 'wbv1:book-order',
     shelfOrder: 'wbv1:shelf-order',
     recentEdits: 'wbv1:recent-edits',
-    heatStats: 'wbv1:heat-stats',
+    heatStats: 'wbv1:chat-book-usage',
     bookModelOverrides: 'wbv1:book-model-overrides',
     settings: 'wbv1:settings',
 };
@@ -1343,7 +1343,7 @@ function saveShelfOrder() {
     return writeJson(KEYS.shelfOrder, { order: state.bookOrder, pinned: state.pinnedBooks });
 }
 
-// 仅存书名、条目 UID 和计数；不存提示词或对话正文。
+// 新口径只保存书名和发送消息计数；不读写旧的条目触发记录。
 let heatStatsCache = null;
 
 function heatStatsLocal() {
@@ -1366,11 +1366,8 @@ function saveHeatStats(stats) {
 function recordHeatUsage(usedBooks) {
     if (!usedBooks.size) return;
     const stats = heatStatsLocal();
-    for (const [name, uids] of usedBooks) {
-        const previous = stats.books[name];
-        const entries = Object.assign(Object.create(null), previous?.entries);
-        for (const uid of uids) entries[uid] = heatCount(entries[uid]) + 1;
-        stats.books[name] = { count: heatCount(previous?.count) + 1, entries };
+    for (const name of usedBooks) {
+        stats.books[name] = heatCount(stats.books[name]) + 1;
     }
     saveHeatStats(stats);
 }
@@ -1378,13 +1375,7 @@ function recordHeatUsage(usedBooks) {
 function renameHeatBook(oldName, newName) {
     const stats = heatStatsLocal();
     if (!Object.hasOwn(stats.books, oldName)) return;
-    const previous = stats.books[oldName];
-    const current = stats.books[newName];
-    const entries = Object.assign(Object.create(null), previous?.entries);
-    for (const [uid, count] of Object.entries(current?.entries ?? {})) {
-        entries[uid] = heatCount(entries[uid]) + heatCount(count);
-    }
-    stats.books[newName] = { count: heatCount(previous?.count) + heatCount(current?.count), entries };
+    stats.books[newName] = heatCount(stats.books[oldName]) + heatCount(stats.books[newName]);
     delete stats.books[oldName];
     saveHeatStats(stats);
 }
@@ -1394,19 +1385,6 @@ function forgetHeatBook(name) {
     if (!Object.hasOwn(stats.books, name)) return;
     delete stats.books[name];
     saveHeatStats(stats);
-}
-
-function forgetHeatEntries(name, uids) {
-    const stats = heatStatsLocal();
-    const entries = stats.books[name]?.entries;
-    if (!entries) return;
-    let changed = false;
-    for (const uid of uids) {
-        if (!Object.hasOwn(entries, uid)) continue;
-        delete entries[uid];
-        changed = true;
-    }
-    if (changed) saveHeatStats(stats);
 }
 
 function recentEditsKey() {
@@ -4742,7 +4720,7 @@ function showHeatStats() {
                 <span class="wbv-heat-order-chevron" aria-hidden="true"></span>
             </button>
         </div>
-        <p class="wbv-heat-note" data-heat-note>从启用统计后开始累计。点击书籍可查看条目触发次数。</p>
+        <p class="wbv-heat-note" data-heat-note>每给角色发一条消息，已启用的全局书、当前聊天书和该角色绑定的书各记 1 次；同一本书不重复计数。</p>
         <div class="wbv-heat-scroll" role="region" aria-label="世界书使用排名" tabindex="0"></div>
         <dialog id="wbv-heat-order-dialog" class="wbv-modal wbv-heat-order-dialog" aria-labelledby="wbv-heat-order-title">
             <header class="wbv-heat-head">
@@ -4769,42 +4747,32 @@ function showHeatStats() {
     const note = body.querySelector('[data-heat-note]');
     const list = body.querySelector('.wbv-heat-scroll');
     let sortMode = 'most';
-    let active = null;
-    let detail = null;
     let ranked = [];
     let books = null;
     const compareNames = (a, b) => a.localeCompare(b, 'zh-CN') || (a < b ? -1 : Number(a > b));
     const counts = new Intl.NumberFormat('zh-CN');
     const usageText = (count) => `${counts.format(count)} 次使用`;
 
-    const closeDetail = () => {
-        active?.setAttribute('aria-expanded', 'false');
-        active?.removeAttribute('aria-controls');
-        active = null;
-        detail?.remove();
-        detail = null;
-    };
+    const usageNote = note.textContent;
     const renderBook = ({ name, count }, index, top) => {
         const rank = index + 1;
         const face = bookFaceHtml(effectiveBookModel(name), bookCoverOptions(name));
-        return `<button class="wbv-heat-book ${top ? 'wbv-heat-top' : 'wbv-heat-row'}"
-            type="button" data-heat-index="${index}" ${top ? `data-rank="${rank}"` : ''} aria-expanded="false">
+        return `<div class="wbv-heat-book ${top ? 'wbv-heat-top' : 'wbv-heat-row'}"
+            data-heat-index="${index}" ${top ? `data-rank="${rank}"` : ''}>
             ${top ? '' : `<span class="wbv-heat-rank">${String(rank).padStart(2, '0')}</span>`}
             <span class="wbv-heat-cover">${face}${top ? `<span class="wbv-heat-badge">Top${rank}</span>` : ''}</span>
             <span class="wbv-heat-name" title="${esc(name)}">${esc(name)}</span>
             <span class="wbv-heat-count">${usageText(count)}</span>
-        </button>`;
+        </div>`;
     };
     const render = () => {
         if (books === null) return;
-        closeDetail();
         const stats = heatStatsLocal();
         const least = sortMode === 'least';
         total.innerHTML = `共 <strong>${counts.format(books.length)}</strong> 本世界书`;
-        note.textContent = (!stopHeatWatch ? '当前宿主不支持记录新的触发次数。'
-            : stats.unsaved ? '本地存储不可用，新增次数暂时只保留在此页面。'
-                : '从启用统计后开始累计。') + '点击书籍可查看条目触发次数。';
-        ranked = books.map((name) => ({ name, count: heatCount(stats.books[name]?.count) }))
+        note.textContent = usageNote + (!stopHeatWatch ? ' 当前宿主不支持记录新的聊天使用次数。'
+            : stats.unsaved ? ' 本地存储不可用，新增次数暂时只保留在此页面。' : '');
+        ranked = books.map((name) => ({ name, count: heatCount(stats.books[name]) }))
             .filter(({ count }) => least || count > 0)
             .sort((a, b) => (least ? a.count - b.count : b.count - a.count) || compareNames(a.name, b.name));
         if (!ranked.length) {
@@ -4863,42 +4831,6 @@ function showHeatStats() {
         }
     });
     body.querySelector('[data-heat-close]').addEventListener('click', close);
-    list.addEventListener('click', async (event) => {
-        const button = event.target.closest('[data-heat-index]');
-        if (!button || !list.contains(button)) return;
-        if (active === button) return closeDetail();
-        closeDetail();
-        const book = ranked[Number(button.dataset.heatIndex)];
-        if (!book) return;
-        const panel = document.createElement('section');
-        panel.id = 'wbv-heat-detail';
-        panel.className = 'wbv-heat-detail';
-        panel.setAttribute('aria-label', `${book.name}的条目触发次数`);
-        panel.innerHTML = '<p role="status">正在读取条目…</p>';
-        active = button;
-        detail = panel;
-        button.setAttribute('aria-expanded', 'true');
-        button.setAttribute('aria-controls', panel.id);
-        (button.closest('.wbv-heat-podium') ?? button).after(panel);
-        try {
-            const data = await currentAdapter.openBook(book.name);
-            if (detail !== panel || !panel.isConnected) return;
-            if (!data?.entries) throw new Error('Missing world book entries');
-            const stored = heatStatsLocal().books[book.name]?.entries ?? Object.create(null);
-            const entries = Object.entries(data.entries).flatMap(([id, entry]) => {
-                if (!entry || typeof entry !== 'object') return [];
-                const uid = String(entry.uid ?? id);
-                return [{ title: entryTitle({ ...entry, uid }), count: heatCount(stored[uid]) }];
-            }).sort((a, b) => b.count - a.count || compareNames(a.title, b.title));
-            panel.innerHTML = `<h4>条目触发次数 · ${esc(book.name)}</h4>${entries.length
-                ? `<ul>${entries.map(({ title, count }) => `<li><span>${esc(title)}</span><span>${counts.format(count)} 次</span></li>`).join('')}</ul>`
-                : '<p>这本书还没有条目。</p>'}`;
-        } catch (error) {
-            if (detail !== panel || !panel.isConnected) return;
-            console.warn('[WBV] 无法读取热度条目', error);
-            panel.innerHTML = '<p role="status">无法读取条目，收起后可点开重试。</p>';
-        }
-    });
     list.innerHTML = '<p class="wbv-heat-empty" role="status">正在读取世界书…</p>';
     Promise.resolve().then(() => currentAdapter.getBooks()).then((data) => {
         if (!body.isConnected) return;
@@ -6098,7 +6030,8 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         const currentId = script.this_chid ?? context?.characterId;
         // 群聊的聊天书保留为当前聊天绑定，但不归到某个发言角色名下。
         const current = isOpenChat(chatId) && !context?.groupId ? characters[currentId] : null;
-        return { chatId, characters, current, metadata: script.chat_metadata ?? context?.chatMetadata };
+        return { chatId, characters, current, messages: script.chat ?? context?.chat,
+            metadata: script.chat_metadata ?? context?.chatMetadata };
     }
 
     function getCharacterSearch(query) {
@@ -6356,51 +6289,42 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
     const historyBeforeSave = (name, before, after, uids, reason) => recordEntryVersions(account(), name, before, after, uids, reason);
     const historyCleanupError = () => { if (shelfIsActive()) toast('世界书已更新，但本机历史未能整理'); };
     const cleanHistory = (name, target) => updateEntryHistoryBook(account(), name, target).catch(historyCleanupError);
-    const cleanUids = (name, uids) => {
-        forgetHeatEntries(name, uids);
-        return forgetEntryVersions(account(), name, uids).catch(historyCleanupError);
-    };
+    const cleanUids = (name, uids) => forgetEntryVersions(account(), name, uids).catch(historyCleanupError);
 
     const adapter = {
         countTokens: getTokenCountAsync,
         getAccountHandle,
         onHeatUsage(callback) {
             const source = script.eventSource;
-            const types = script.event_types ?? {};
-            if (typeof source?.on !== 'function' || typeof source.removeListener !== 'function'
-                || !types.GENERATION_AFTER_COMMANDS || !types.WORLD_INFO_ACTIVATED || !types.GENERATE_AFTER_DATA) return null;
-            let pending = null;
-            const clear = () => { pending = null; };
-            const begin = (_type, options, dryRun) => {
-                if (!dryRun) pending = { books: new Map(), signal: options?.signal };
-            };
-            const activated = (entries) => {
-                if (!pending || pending.signal?.aborted || !Array.isArray(entries)) return;
-                for (const entry of entries) {
-                    const name = entry?.world;
-                    const uid = entry?.uid;
-                    if (typeof name !== 'string' || !name || !['string', 'number'].includes(typeof uid) || uid === '') continue;
-                    if (!pending.books.has(name)) pending.books.set(name, new Set());
-                    pending.books.get(name).add(String(uid));
+            const type = script.event_types?.MESSAGE_SENT;
+            if (!type || typeof source?.on !== 'function' || typeof source.removeListener !== 'function') return null;
+            const countedMessages = new WeakSet();
+            const onSend = (messageId) => {
+                const { current, messages, metadata } = getChatContext();
+                // 只统计与单个角色的聊天，不把群聊成员的书归给任意角色。
+                if (!current || !Array.isArray(messages) || !/^\d+$/.test(String(messageId))) return;
+                const message = messages[messageId];
+                if (message?.is_user !== true || message.is_system || countedMessages.has(message)) return;
+                countedMessages.add(message);
+
+                // 在发送时读取即时绑定，同一本书同时属于多个来源也只算一次。
+                const books = globalNames();
+                books.add(metadata?.[worldInfo.METADATA_KEY ?? 'world_info']);
+                books.add(current.data?.extensions?.world);
+                const lore = worldInfo.world_info?.charLore;
+                if (current.avatar && Array.isArray(lore)) {
+                    const file = characterFile(current.avatar);
+                    for (const item of lore) {
+                        if (item?.name !== file || !Array.isArray(item.extraBooks)) continue;
+                        for (const name of item.extraBooks) books.add(name);
+                    }
                 }
+                const known = new Set(worldNames());
+                for (const name of books) if (typeof name !== 'string' || !name || !known.has(name)) books.delete(name);
+                if (books.size) callback(books);
             };
-            const ready = (requestData, dryRun) => {
-                if (dryRun || !pending) return;
-                const { books, signal } = pending;
-                clear();
-                // 以非预演的 API 请求数据就绪为计数点，不等模型回复，也不按流式分片重复计数。
-                if (requestData && !signal?.aborted && books.size) callback(books);
-            };
-            const listeners = [
-                [types.GENERATION_AFTER_COMMANDS, begin], [types.WORLD_INFO_ACTIVATED, activated],
-                [types.GENERATE_AFTER_DATA, ready], [types.GENERATION_STOPPED, clear],
-                [types.GENERATION_ENDED, clear], [types.CHAT_CHANGED, clear],
-            ].filter(([type]) => Boolean(type));
-            for (const [type, listener] of listeners) source.on(type, listener);
-            return () => {
-                clear();
-                for (const [type, listener] of listeners) source.removeListener(type, listener);
-            };
+            source.on(type, onSend);
+            return () => source.removeListener(type, onSend);
         },
         onTokenizerChanged(callback) {
             const source = script.eventSource;
@@ -6541,7 +6465,6 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             }
             await saveAndVerifyBook(name, remaining, (saved) => moved.every(({ sourceUid }) =>
                 !Object.hasOwn(saved.entries || {}, sourceUid)));
-            forgetHeatEntries(name, removed);
             await cleanUids(target, moved.map(({ uid }) => uid));
             return { moved, sourceData: remaining };
         },
@@ -6658,9 +6581,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!current.entries[uid]) return null;
             const data = structuredClone(current);
             delete data.entries[uid];
-            const saved = await saveAndVerifyBook(name, data, (book) => !Object.hasOwn(book.entries, uid));
-            forgetHeatEntries(name, [uid]);
-            return saved;
+            return await saveAndVerifyBook(name, data, (book) => !Object.hasOwn(book.entries, uid));
         },
 
         async createBook() {
