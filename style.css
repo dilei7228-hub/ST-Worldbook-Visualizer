@@ -150,8 +150,8 @@
     align-items: center;
     gap: 9px;
     min-width: 0;
-    /* 给右上角的退出按钮让位 */
-    padding-right: 32px;
+    /* 给右上角的热度统计与退出按钮让位 */
+    padding-right: 72px;
 }
 
 #wbv-root .wbv-round {
@@ -219,6 +219,46 @@
 #wbv-root .wbv-close:active {
     transform: scale(0.94);
 }
+
+#wbv-root .wbv-heat-button {
+    position: absolute;
+    top: 8px;
+    right: 46px;
+    z-index: 6;
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    color: var(--wbv-ink-2);
+    background: var(--wbv-s2);
+    border: 1px solid var(--wbv-h2);
+    box-shadow: inset 0 1px 0 var(--wbv-h1), 0 6px 16px -12px var(--wbv-sh1);
+    transition: background 0.18s ease, color 0.18s ease;
+}
+
+#wbv-root .wbv-heat-button:hover {
+    background: var(--wbv-s4);
+    color: var(--wbv-ink);
+}
+
+.wbv-heat-icon {
+    width: 13px;
+    height: 13px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    align-items: end;
+    gap: 2px;
+}
+
+.wbv-heat-icon > i {
+    height: 35%;
+    border-radius: 1px;
+    background: currentColor;
+}
+
+.wbv-heat-icon > i:nth-child(2) { height: 68%; }
+.wbv-heat-icon > i:nth-child(3) { height: 100%; }
 
 #wbv-root .wbv-title-block {
     flex: 1 1 auto;
@@ -2268,6 +2308,223 @@
     font-size: 11.5px;
     line-height: 1.5;
     color: var(--wbv-ink-3);
+}
+
+/* 使用热度：窄屏从底部展开，封面和所有基础颜色沿用书架主题。 */
+#wbv-portal > .wbv-modal-heat {
+    width: min(calc(100% - 24px), 580px);
+    padding: clamp(12px, 3.5vw, 22px);
+    overflow: hidden;
+}
+
+#wbv-portal > .wbv-modal-heat[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.wbv-modal-heat .wbv-heat-head,
+.wbv-modal-heat .wbv-heat-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.wbv-modal-heat .wbv-heat-head h3 {
+    margin: 0;
+    font-size: clamp(17px, 4.4vw, 22px);
+}
+
+.wbv-modal-heat button,
+.wbv-modal-heat select {
+    font: inherit;
+    color: var(--wbv-ink);
+}
+
+.wbv-modal-heat [data-heat-close] {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    font-size: 20px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 50%;
+    background: var(--wbv-s2);
+}
+
+.wbv-modal-heat .wbv-heat-summary {
+    margin-top: 12px;
+    padding: 8px 0;
+    font-size: clamp(13px, 3.7vw, 16px);
+}
+
+.wbv-heat-summary strong { color: var(--wbv-accent); }
+
+.wbv-modal-heat select {
+    min-height: 36px;
+    padding: 4px 8px;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 10px;
+    background: var(--wbv-tint);
+    cursor: pointer;
+}
+
+.wbv-modal-heat select option { background: var(--wbv-tint); }
+
+.wbv-modal-heat .wbv-heat-note {
+    margin: 0 0 8px;
+    color: var(--wbv-ink-2);
+}
+
+.wbv-heat-scroll {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+}
+
+.wbv-heat-scroll:focus-visible,
+.wbv-modal-heat select:focus-visible {
+    outline: 2px solid var(--wbv-a3);
+    outline-offset: -2px;
+}
+
+.wbv-heat-podium {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: end;
+    gap: clamp(4px, 2vw, 12px);
+    margin: 8px 0 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--wbv-h2);
+}
+
+.wbv-modal-heat .wbv-heat-book {
+    min-width: 0;
+    padding: 8px 4px;
+    text-align: center;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    background: transparent;
+    box-shadow: none;
+}
+
+.wbv-modal-heat .wbv-heat-book:hover,
+.wbv-modal-heat .wbv-heat-book[aria-expanded='true'] {
+    background: var(--wbv-h1);
+    border-color: var(--wbv-h2);
+}
+
+.wbv-heat-top[data-rank='1'] { grid-column: 2; }
+.wbv-heat-top[data-rank='2'] { grid-column: 1; }
+.wbv-heat-top[data-rank='3'] { grid-column: 3; }
+.wbv-heat-top { grid-row: 1; }
+
+.wbv-heat-cover {
+    position: relative;
+    display: block;
+    width: 30px;
+}
+
+.wbv-heat-top .wbv-heat-cover {
+    width: clamp(36px, 11vw, 64px);
+    margin: 0 auto 12px;
+}
+
+.wbv-heat-top[data-rank='1'] .wbv-heat-cover {
+    width: clamp(46px, 14vw, 80px);
+}
+
+.wbv-heat-badge {
+    position: absolute;
+    right: -4px;
+    bottom: -5px;
+    z-index: 1;
+    padding: 2px 5px;
+    color: var(--wbv-ink);
+    font-size: 10px;
+    font-weight: 700;
+    white-space: nowrap;
+    background: var(--wbv-tint);
+    background: color-mix(in srgb, var(--wbv-tint) 88%, var(--wbv-accent));
+    border: 1px solid var(--wbv-a3);
+    border-radius: 7px 7px 7px 2px;
+}
+
+.wbv-heat-top[data-rank='1'] .wbv-heat-badge {
+    background: color-mix(in srgb, var(--wbv-tint) 75%, var(--wbv-accent));
+}
+
+.wbv-heat-name,
+.wbv-heat-count {
+    display: block;
+    line-height: 1.35;
+}
+
+.wbv-heat-name {
+    color: var(--wbv-ink);
+    font-weight: 650;
+    overflow-wrap: anywhere;
+}
+
+.wbv-heat-count {
+    margin-top: 4px;
+    color: var(--wbv-ink-2);
+    font-size: 0.88em;
+    font-variant-numeric: tabular-nums;
+}
+
+.wbv-modal-heat .wbv-heat-row {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(2ch, auto) 30px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: clamp(6px, 2vw, 14px);
+    padding: 8px 4px;
+    text-align: left;
+}
+
+.wbv-heat-row .wbv-heat-count { margin: 0; text-align: right; }
+.wbv-heat-rank { color: var(--wbv-ink-2); text-align: center; font-variant-numeric: tabular-nums; }
+
+.wbv-modal-heat .wbv-heat-empty {
+    margin: 6px 0 0;
+    padding: 20px 8px;
+    text-align: center;
+    color: var(--wbv-ink-2);
+}
+
+.wbv-heat-detail {
+    margin: 3px 0 8px;
+    padding: 10px;
+    border-radius: 12px;
+    border: 1px solid var(--wbv-h2);
+    background: var(--wbv-h1);
+}
+
+.wbv-heat-detail h4 { margin: 0 0 5px; font-size: inherit; overflow-wrap: anywhere; }
+.wbv-heat-detail ul { list-style: none; margin: 0; padding: 0; }
+.wbv-heat-detail li {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 0;
+    overflow-wrap: anywhere;
+    border-bottom: 1px solid var(--wbv-h1);
+}
+.wbv-heat-detail li:last-child { border-bottom: 0; }
+.wbv-heat-detail li span:last-child { flex: none; color: var(--wbv-ink-2); }
+.wbv-modal-heat .wbv-heat-detail p { margin: 0; }
+
+@media (max-width: 600px) {
+    #wbv-portal > .wbv-modal-heat {
+        inset: auto 0 0;
+        margin: 0 auto;
+        width: 100%;
+        max-height: min(calc(100dvh - 16px), 85dvh);
+        border-radius: 20px 20px 0 0;
+        padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    }
 }
 
 .wbv-modal input[type='text'] {
