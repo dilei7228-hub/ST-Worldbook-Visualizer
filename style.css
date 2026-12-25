@@ -150,8 +150,8 @@
     align-items: center;
     gap: 9px;
     min-width: 0;
-    /* 给右上角的热度统计与退出按钮让位 */
-    padding-right: 72px;
+    /* 给右上角的退出按钮让位 */
+    padding-right: 32px;
 }
 
 #wbv-root .wbv-round {
@@ -219,46 +219,6 @@
 #wbv-root .wbv-close:active {
     transform: scale(0.94);
 }
-
-#wbv-root .wbv-heat-button {
-    position: absolute;
-    top: 8px;
-    right: 46px;
-    z-index: 6;
-    display: inline-grid;
-    place-items: center;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
-    color: var(--wbv-ink-2);
-    background: var(--wbv-s2);
-    border: 1px solid var(--wbv-h2);
-    box-shadow: inset 0 1px 0 var(--wbv-h1), 0 6px 16px -12px var(--wbv-sh1);
-    transition: background 0.18s ease, color 0.18s ease;
-}
-
-#wbv-root .wbv-heat-button:hover {
-    background: var(--wbv-s4);
-    color: var(--wbv-ink);
-}
-
-.wbv-heat-icon {
-    width: 13px;
-    height: 13px;
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    align-items: end;
-    gap: 2px;
-}
-
-.wbv-heat-icon > i {
-    height: 35%;
-    border-radius: 1px;
-    background: currentColor;
-}
-
-.wbv-heat-icon > i:nth-child(2) { height: 68%; }
-.wbv-heat-icon > i:nth-child(3) { height: 100%; }
 
 #wbv-root .wbv-title-block {
     flex: 1 1 auto;
@@ -3377,7 +3337,7 @@
     display: none;
 }
 
-/* 齿轮直接定位在世界书抽屉右上角，不受宿主标题栏布局影响。 */
+/* 热度统计和齿轮并排定位在世界书抽屉右上角。 */
 .wbv-active.wbv-settings-anchor { position: relative; }
 
 .wbv-active > #wbv-shelf-settings {
@@ -3390,7 +3350,9 @@
     top: 8px;
     right: 11px;
     z-index: 20;
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 16px;
     margin: 0;
     padding: 0;
     color: var(--wbv-setting-ink);
@@ -3399,6 +3361,7 @@
 body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 #wbv-shelf-settings, #wbv-shelf-settings * { box-sizing: border-box; }
 
+#wbv-shelf-settings > .wbv-heat-button,
 #wbv-shelf-settings > .wbv-settings-button {
     display: grid;
     place-items: center;
@@ -3419,9 +3382,30 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
     touch-action: manipulation;
 }
 
+#wbv-shelf-settings > .wbv-heat-button:hover,
 #wbv-shelf-settings > .wbv-settings-button:hover,
 #wbv-shelf-settings > .wbv-settings-button[aria-expanded='true'] { border-color: var(--wbv-setting-accent); }
 #wbv-shelf-settings :focus-visible { outline: 2px solid var(--wbv-setting-ink); outline-offset: 2px; }
+.wbv-reading > #wbv-shelf-settings > .wbv-heat-button { display: none; }
+
+#wbv-shelf-settings .wbv-heat-icon {
+    display: grid;
+    width: 12px;
+    height: 12px;
+    grid-template-columns: repeat(3, 1fr);
+    align-items: end;
+    gap: 2px;
+    pointer-events: none;
+}
+
+#wbv-shelf-settings .wbv-heat-icon > i {
+    height: 35%;
+    border-radius: 1px;
+    background: currentColor;
+}
+
+#wbv-shelf-settings .wbv-heat-icon > i:nth-child(2) { height: 68%; }
+#wbv-shelf-settings .wbv-heat-icon > i:nth-child(3) { height: 100%; }
 
 #wbv-shelf-settings .wbv-gear {
     display: block;
@@ -3431,7 +3415,8 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 }
 
 @media (any-pointer: coarse) {
-    /* 保留上一版的实际触控范围；只缩小可见的圆圈和齿轮。 */
+    /* 扩大触控范围，两个热区不交叠。 */
+    #wbv-shelf-settings > .wbv-heat-button::before { content: ''; position: absolute; inset: -6px -2px -8px -13px; }
     #wbv-shelf-settings > .wbv-settings-button::before { content: ''; position: absolute; inset: -6px -7px -8px -13px; }
 }
 
