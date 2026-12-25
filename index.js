@@ -267,6 +267,7 @@ const KEYS = {
     bookOrder: 'wbv1:book-order',
     shelfOrder: 'wbv1:shelf-order',
     recentEdits: 'wbv1:recent-edits',
+    heatStats: 'wbv1:heat-stats',
     bookModelOverrides: 'wbv1:book-model-overrides',
     settings: 'wbv1:settings',
 };
@@ -339,6 +340,7 @@ let ui = null;
 let stopBindingWatch = null;
 let stopCharacterCleanupWatch = null;
 let stopRecentEditWatch = null;
+let stopHeatWatch = null;
 let initInFlight = null;
 let lifecycle = 0;
 
@@ -545,6 +547,9 @@ export function onDisable() {
     state.reader.open = false;
     stopRecentEditWatch?.();
     stopRecentEditWatch = null;
+    stopHeatWatch?.();
+    stopHeatWatch = null;
+    heatStatsCache = null;
     releaseShelfInterface();
     root = null;
     scope = null;
@@ -588,6 +593,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     state.recentEdits = new Map(Object.entries(readJson(recentEditsKey(), {}))
         .filter(([, time]) => Number.isSafeInteger(time) && time > 0));
     stopRecentEditWatch = adapter.onRecentEdit?.(recordBookEdit) ?? null;
+    // 插件启用即记录；关书架或切换到原版面板都不会停止统计。
+    stopHeatWatch = adapter.onHeatUsage?.(recordHeatUsage) ?? null;
     state.pendingRename = null;
     state.sorting = false;
     state.sortMode = null;
@@ -665,7 +672,8 @@ function watchShelf() {
         applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
-        portal?.querySelector('.wbv-modal-model')?.dispatchEvent(new Event('wbv-theme-changed'));
+        portal?.querySelectorAll('.wbv-modal-model, .wbv-modal-heat')
+            .forEach((dialog) => dialog.dispatchEvent(new Event('wbv-theme-changed')));
     }));
 }
 
@@ -894,6 +902,9 @@ function shellHtml() {
     return `
 <button class="wbv-close" type="button" data-act="close-panel" title="收起面板" aria-label="收起面板">×</button>
 <div class="wbv-hero">
+    <button class="wbv-heat-button" type="button" data-act="heat-stats" title="使用热度统计" aria-label="使用热度统计" aria-haspopup="dialog">
+        <span class="wbv-heat-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+    </button>
     <div class="wbv-nav">
         <button class="wbv-round" type="button" data-act="prev" aria-label="上一本">‹</button>
         <div class="wbv-title-block">
@@ -1326,6 +1337,72 @@ function saveShelfOrder() {
     return writeJson(KEYS.shelfOrder, { order: state.bookOrder, pinned: state.pinnedBooks });
 }
 
+// 仅存书名、条目 UID 和计数；不存提示词或对话正文。
+let heatStatsCache = null;
+
+function heatStatsLocal() {
+    const key = `${KEYS.heatStats}:${adapter?.getAccountHandle?.() || 'default-user'}`;
+    // 刷新读取，让同一账号其他标签页上已落盘的计数可见。若存储失败，保留本页记录。
+    if (heatStatsCache?.key !== key || !heatStatsCache.unsaved) {
+        heatStatsCache = { key, books: Object.assign(Object.create(null), readJson(key, {})), unsaved: false };
+    }
+    return heatStatsCache;
+}
+
+function heatCount(value) {
+    return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function saveHeatStats(stats) {
+    stats.unsaved = !writeJson(stats.key, stats.books);
+}
+
+function recordHeatUsage(usedBooks) {
+    if (!usedBooks.size) return;
+    const stats = heatStatsLocal();
+    for (const [name, uids] of usedBooks) {
+        const previous = stats.books[name];
+        const entries = Object.assign(Object.create(null), previous?.entries);
+        for (const uid of uids) entries[uid] = heatCount(entries[uid]) + 1;
+        stats.books[name] = { count: heatCount(previous?.count) + 1, entries };
+    }
+    saveHeatStats(stats);
+}
+
+function renameHeatBook(oldName, newName) {
+    const stats = heatStatsLocal();
+    if (!Object.hasOwn(stats.books, oldName)) return;
+    const previous = stats.books[oldName];
+    const current = stats.books[newName];
+    const entries = Object.assign(Object.create(null), previous?.entries);
+    for (const [uid, count] of Object.entries(current?.entries ?? {})) {
+        entries[uid] = heatCount(entries[uid]) + heatCount(count);
+    }
+    stats.books[newName] = { count: heatCount(previous?.count) + heatCount(current?.count), entries };
+    delete stats.books[oldName];
+    saveHeatStats(stats);
+}
+
+function forgetHeatBook(name) {
+    const stats = heatStatsLocal();
+    if (!Object.hasOwn(stats.books, name)) return;
+    delete stats.books[name];
+    saveHeatStats(stats);
+}
+
+function forgetHeatEntries(name, uids) {
+    const stats = heatStatsLocal();
+    const entries = stats.books[name]?.entries;
+    if (!entries) return;
+    let changed = false;
+    for (const uid of uids) {
+        if (!Object.hasOwn(entries, uid)) continue;
+        delete entries[uid];
+        changed = true;
+    }
+    if (changed) saveHeatStats(stats);
+}
+
 function recentEditsKey() {
     return `${KEYS.recentEdits}:${adapter?.getAccountHandle?.() || 'default-user'}`;
 }
@@ -1381,6 +1458,7 @@ function renameVisuals(oldName, newName) {
         if (state.pinnedBooks.includes(oldName)) state.pinnedBooks = renameIn(state.pinnedBooks);
         if (!state.orderDirty && !saveShelfOrder()) toast('重命名后未能保存书架顺序');
     }
+    renameHeatBook(oldName, newName);
     if (state.recentEdits.has(oldName)) {
         state.recentEdits.set(newName, Math.max(state.recentEdits.get(newName) ?? 0, state.recentEdits.get(oldName)));
         state.recentEdits.delete(oldName);
@@ -3345,6 +3423,9 @@ async function handleAction(action, el) {
         case 'close-panel':
             closePanel();
             return;
+        case 'heat-stats':
+            showHeatStats();
+            return;
         case 'toggle-global':
             await runBindingWrite(toggleGlobal);
             return;
@@ -4640,6 +4721,135 @@ function openModal(innerHtml, extraClass = '') {
     body.showModal();
     dismissPanelDialog = dismiss;
     return { body, close, onDismiss: (callback) => { onCancel = callback; } };
+}
+
+function showHeatStats() {
+    if (!shelfIsActive() || state.reader.open) return;
+    const currentAdapter = adapter;
+    const { body, close } = openModal(`
+        <header class="wbv-heat-head">
+            <h3>使用热度统计</h3>
+            <button type="button" data-heat-close aria-label="关闭使用热度统计" autofocus>×</button>
+        </header>
+        <div class="wbv-heat-summary">
+            <span data-heat-total></span>
+            <label><select data-heat-order aria-label="榜单排序">
+                <option value="most">使用最多</option>
+                <option value="least">使用最少</option>
+            </select></label>
+        </div>
+        <p class="wbv-heat-note" data-heat-note>从启用统计后开始累计。点击书籍可查看条目触发次数。</p>
+        <div class="wbv-heat-scroll" role="region" aria-label="世界书使用排名" tabindex="0"></div>
+    `, 'wbv-modal-heat');
+    const total = body.querySelector('[data-heat-total]');
+    const order = body.querySelector('[data-heat-order]');
+    const note = body.querySelector('[data-heat-note]');
+    const list = body.querySelector('.wbv-heat-scroll');
+    let active = null;
+    let detail = null;
+    let ranked = [];
+    let books = null;
+    const compareNames = (a, b) => a.localeCompare(b, 'zh-CN') || (a < b ? -1 : Number(a > b));
+    const counts = new Intl.NumberFormat('zh-CN');
+    const usageText = (count) => `${counts.format(count)} 次使用`;
+
+    const closeDetail = () => {
+        active?.setAttribute('aria-expanded', 'false');
+        active?.removeAttribute('aria-controls');
+        active = null;
+        detail?.remove();
+        detail = null;
+    };
+    const renderBook = ({ name, count }, index, top) => {
+        const rank = index + 1;
+        const face = bookFaceHtml(effectiveBookModel(name), bookCoverOptions(name));
+        return `<button class="wbv-heat-book ${top ? 'wbv-heat-top' : 'wbv-heat-row'}"
+            type="button" data-heat-index="${index}" ${top ? `data-rank="${rank}"` : ''} aria-expanded="false">
+            ${top ? '' : `<span class="wbv-heat-rank">${String(rank).padStart(2, '0')}</span>`}
+            <span class="wbv-heat-cover">${face}${top ? `<span class="wbv-heat-badge">Top${rank}</span>` : ''}</span>
+            <span class="wbv-heat-name" title="${esc(name)}">${esc(name)}</span>
+            <span class="wbv-heat-count">${usageText(count)}</span>
+        </button>`;
+    };
+    const render = () => {
+        if (books === null) return;
+        closeDetail();
+        const stats = heatStatsLocal();
+        const least = order.value === 'least';
+        total.innerHTML = `共 <strong>${counts.format(books.length)}</strong> 本世界书`;
+        note.textContent = (!stopHeatWatch ? '当前宿主不支持记录新的触发次数。'
+            : stats.unsaved ? '本地存储不可用，新增次数暂时只保留在此页面。'
+                : '从启用统计后开始累计。') + '点击书籍可查看条目触发次数。';
+        ranked = books.map((name) => ({ name, count: heatCount(stats.books[name]?.count) }))
+            .filter(({ count }) => least || count > 0)
+            .sort((a, b) => (least ? a.count - b.count : b.count - a.count) || compareNames(a.name, b.name));
+        if (!ranked.length) {
+            list.innerHTML = `<p class="wbv-heat-empty" role="status">${books.length
+                ? '还没有使用记录。切换到「使用最少」可查看全部世界书。'
+                : '书架上还没有世界书。'}</p>`;
+            return;
+        }
+        const podium = ranked.slice(0, 3).map((book, index) => renderBook(book, index, true)).join('');
+        const rows = ranked.slice(3).map((book, index) => renderBook(book, index + 3, false)).join('');
+        list.innerHTML = `<div class="wbv-heat-podium">${podium}</div>${rows}`;
+        list.scrollTop = 0;
+    };
+    order.addEventListener('change', render);
+    body.addEventListener('wbv-theme-changed', () => {
+        for (const button of list.querySelectorAll('[data-heat-index]')) {
+            const { name } = ranked[Number(button.dataset.heatIndex)];
+            const face = button.querySelector('.wbv-book-front');
+            face?.insertAdjacentHTML('afterend', bookFaceHtml(effectiveBookModel(name), bookCoverOptions(name)));
+            face?.remove();
+        }
+    });
+    body.querySelector('[data-heat-close]').addEventListener('click', close);
+    list.addEventListener('click', async (event) => {
+        const button = event.target.closest('[data-heat-index]');
+        if (!button || !list.contains(button)) return;
+        if (active === button) return closeDetail();
+        closeDetail();
+        const book = ranked[Number(button.dataset.heatIndex)];
+        if (!book) return;
+        const panel = document.createElement('section');
+        panel.id = 'wbv-heat-detail';
+        panel.className = 'wbv-heat-detail';
+        panel.setAttribute('aria-label', `${book.name}的条目触发次数`);
+        panel.innerHTML = '<p role="status">正在读取条目…</p>';
+        active = button;
+        detail = panel;
+        button.setAttribute('aria-expanded', 'true');
+        button.setAttribute('aria-controls', panel.id);
+        (button.closest('.wbv-heat-podium') ?? button).after(panel);
+        try {
+            const data = await currentAdapter.openBook(book.name);
+            if (detail !== panel || !panel.isConnected) return;
+            if (!data?.entries) throw new Error('Missing world book entries');
+            const stored = heatStatsLocal().books[book.name]?.entries ?? Object.create(null);
+            const entries = Object.entries(data.entries).flatMap(([id, entry]) => {
+                if (!entry || typeof entry !== 'object') return [];
+                const uid = String(entry.uid ?? id);
+                return [{ title: entryTitle({ ...entry, uid }), count: heatCount(stored[uid]) }];
+            }).sort((a, b) => b.count - a.count || compareNames(a.title, b.title));
+            panel.innerHTML = `<h4>条目触发次数 · ${esc(book.name)}</h4>${entries.length
+                ? `<ul>${entries.map(({ title, count }) => `<li><span>${esc(title)}</span><span>${counts.format(count)} 次</span></li>`).join('')}</ul>`
+                : '<p>这本书还没有条目。</p>'}`;
+        } catch (error) {
+            if (detail !== panel || !panel.isConnected) return;
+            console.warn('[WBV] 无法读取热度条目', error);
+            panel.innerHTML = '<p role="status">无法读取条目，收起后可点开重试。</p>';
+        }
+    });
+    list.innerHTML = '<p class="wbv-heat-empty" role="status">正在读取世界书…</p>';
+    Promise.resolve().then(() => currentAdapter.getBooks()).then((data) => {
+        if (!body.isConnected) return;
+        books = validBookNames(data.map(({ name }) => name));
+        render();
+    }).catch((error) => {
+        if (!body.isConnected) return;
+        console.warn('[WBV] 无法读取世界书热度榜', error);
+        list.innerHTML = '<p class="wbv-heat-empty" role="status">无法读取世界书列表，请关闭后重试。</p>';
+    });
 }
 
 function chooseBookModel(bookName = null) {
@@ -6087,11 +6297,52 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
     const historyBeforeSave = (name, before, after, uids, reason) => recordEntryVersions(account(), name, before, after, uids, reason);
     const historyCleanupError = () => { if (shelfIsActive()) toast('世界书已更新，但本机历史未能整理'); };
     const cleanHistory = (name, target) => updateEntryHistoryBook(account(), name, target).catch(historyCleanupError);
-    const cleanUids = (name, uids) => forgetEntryVersions(account(), name, uids).catch(historyCleanupError);
+    const cleanUids = (name, uids) => {
+        forgetHeatEntries(name, uids);
+        return forgetEntryVersions(account(), name, uids).catch(historyCleanupError);
+    };
 
     const adapter = {
         countTokens: getTokenCountAsync,
         getAccountHandle,
+        onHeatUsage(callback) {
+            const source = script.eventSource;
+            const types = script.event_types ?? {};
+            if (typeof source?.on !== 'function' || typeof source.removeListener !== 'function'
+                || !types.GENERATION_AFTER_COMMANDS || !types.WORLD_INFO_ACTIVATED || !types.GENERATE_AFTER_DATA) return null;
+            let pending = null;
+            const clear = () => { pending = null; };
+            const begin = (_type, options, dryRun) => {
+                if (!dryRun) pending = { books: new Map(), signal: options?.signal };
+            };
+            const activated = (entries) => {
+                if (!pending || pending.signal?.aborted || !Array.isArray(entries)) return;
+                for (const entry of entries) {
+                    const name = entry?.world;
+                    const uid = entry?.uid;
+                    if (typeof name !== 'string' || !name || !['string', 'number'].includes(typeof uid) || uid === '') continue;
+                    if (!pending.books.has(name)) pending.books.set(name, new Set());
+                    pending.books.get(name).add(String(uid));
+                }
+            };
+            const ready = (requestData, dryRun) => {
+                if (dryRun || !pending) return;
+                const { books, signal } = pending;
+                clear();
+                // 以非预演的 API 请求数据就绪为计数点，不等模型回复，也不按流式分片重复计数。
+                if (requestData && !signal?.aborted && books.size) callback(books);
+            };
+            const listeners = [
+                [types.GENERATION_AFTER_COMMANDS, begin], [types.WORLD_INFO_ACTIVATED, activated],
+                [types.GENERATE_AFTER_DATA, ready], [types.GENERATION_STOPPED, clear],
+                [types.GENERATION_ENDED, clear], [types.CHAT_CHANGED, clear],
+            ].filter(([type]) => Boolean(type));
+            for (const [type, listener] of listeners) source.on(type, listener);
+            return () => {
+                clear();
+                for (const [type, listener] of listeners) source.removeListener(type, listener);
+            };
+        },
         onTokenizerChanged(callback) {
             const source = script.eventSource;
             const types = script.event_types || {};
@@ -6231,6 +6482,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             }
             await saveAndVerifyBook(name, remaining, (saved) => moved.every(({ sourceUid }) =>
                 !Object.hasOwn(saved.entries || {}, sourceUid)));
+            forgetHeatEntries(name, removed);
             await cleanUids(target, moved.map(({ uid }) => uid));
             return { moved, sourceData: remaining };
         },
@@ -6347,7 +6599,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!current.entries[uid]) return null;
             const data = structuredClone(current);
             delete data.entries[uid];
-            return await saveAndVerifyBook(name, data, (saved) => !Object.hasOwn(saved.entries, uid));
+            const saved = await saveAndVerifyBook(name, data, (book) => !Object.hasOwn(book.entries, uid));
+            forgetHeatEntries(name, [uid]);
+            return saved;
         },
 
         async createBook() {
@@ -6519,6 +6773,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             } : null }, () => runWorldAction('world_popup_delete')));
             if (!accepted) return;
             if (worldNames().includes(name)) throw new Error('世界书删除未完成');
+            forgetHeatBook(name);
             await cleanHistory(name);
             if (!silent) toast(`已删除「${name}」`);
         },
