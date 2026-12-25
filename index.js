@@ -4736,18 +4736,39 @@ function showHeatStats() {
         </header>
         <div class="wbv-heat-summary">
             <span data-heat-total></span>
-            <label><select data-heat-order aria-label="榜单排序">
-                <option value="most">使用最多</option>
-                <option value="least">使用最少</option>
-            </select></label>
+            <button type="button" class="wbv-heat-order-trigger" data-heat-order aria-haspopup="dialog"
+                aria-controls="wbv-heat-order-dialog" aria-expanded="false">
+                <span class="wbv-heat-order-symbol" aria-hidden="true"></span><span data-heat-order-label>使用最多</span>
+                <span class="wbv-heat-order-chevron" aria-hidden="true"></span>
+            </button>
         </div>
         <p class="wbv-heat-note" data-heat-note>从启用统计后开始累计。点击书籍可查看条目触发次数。</p>
         <div class="wbv-heat-scroll" role="region" aria-label="世界书使用排名" tabindex="0"></div>
+        <dialog id="wbv-heat-order-dialog" class="wbv-modal wbv-heat-order-dialog" aria-labelledby="wbv-heat-order-title">
+            <header class="wbv-heat-head">
+                <h3 id="wbv-heat-order-title">榜单排序</h3>
+                <button type="button" data-heat-order-close aria-label="关闭榜单排序">×</button>
+            </header>
+            <div class="wbv-heat-order-options">
+                <button type="button" class="wbv-heat-order-option" data-heat-choice="most" aria-pressed="true">
+                    <span><strong>使用最多</strong><small>按使用次数从高到低</small></span>
+                    <span class="wbv-heat-order-check" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="wbv-heat-order-option" data-heat-choice="least" aria-pressed="false">
+                    <span><strong>使用最少</strong><small>从低到高，包含从未使用的书</small></span>
+                    <span class="wbv-heat-order-check" aria-hidden="true"></span>
+                </button>
+            </div>
+        </dialog>
     `, 'wbv-modal-heat');
     const total = body.querySelector('[data-heat-total]');
     const order = body.querySelector('[data-heat-order]');
+    const orderLabel = order.querySelector('[data-heat-order-label]');
+    const orderDialog = body.querySelector('#wbv-heat-order-dialog');
+    const choices = [...orderDialog.querySelectorAll('[data-heat-choice]')];
     const note = body.querySelector('[data-heat-note]');
     const list = body.querySelector('.wbv-heat-scroll');
+    let sortMode = 'most';
     let active = null;
     let detail = null;
     let ranked = [];
@@ -4778,7 +4799,7 @@ function showHeatStats() {
         if (books === null) return;
         closeDetail();
         const stats = heatStatsLocal();
-        const least = order.value === 'least';
+        const least = sortMode === 'least';
         total.innerHTML = `共 <strong>${counts.format(books.length)}</strong> 本世界书`;
         note.textContent = (!stopHeatWatch ? '当前宿主不支持记录新的触发次数。'
             : stats.unsaved ? '本地存储不可用，新增次数暂时只保留在此页面。'
@@ -4797,7 +4818,42 @@ function showHeatStats() {
         list.innerHTML = `<div class="wbv-heat-podium">${podium}</div>${rows}`;
         list.scrollTop = 0;
     };
-    order.addEventListener('change', render);
+    const closeOrder = () => {
+        if (!orderDialog.open) return;
+        orderDialog.close();
+        order.setAttribute('aria-expanded', 'false');
+        order.focus({ preventScroll: true });
+    };
+    order.addEventListener('click', () => {
+        if (orderDialog.open) return;
+        orderDialog.showModal();
+        order.setAttribute('aria-expanded', 'true');
+        choices.find((choice) => choice.dataset.heatChoice === sortMode)?.focus({ preventScroll: true });
+    });
+    orderDialog.addEventListener('cancel', (event) => {
+        event.preventDefault();
+        closeOrder();
+    });
+    orderDialog.addEventListener('close', () => {
+        if (!orderDialog.open) order.setAttribute('aria-expanded', 'false');
+    });
+    orderDialog.addEventListener('click', (event) => {
+        if (event.target !== orderDialog) return;
+        const { left, right, top, bottom } = orderDialog.getBoundingClientRect();
+        if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) closeOrder();
+    });
+    orderDialog.querySelector('[data-heat-order-close]').addEventListener('click', closeOrder);
+    for (const choice of choices) {
+        choice.addEventListener('click', () => {
+            if (sortMode !== choice.dataset.heatChoice) {
+                sortMode = choice.dataset.heatChoice;
+                orderLabel.textContent = choice.querySelector('strong').textContent;
+                for (const option of choices) option.setAttribute('aria-pressed', String(option === choice));
+                render();
+            }
+            closeOrder();
+        });
+    }
     body.addEventListener('wbv-theme-changed', () => {
         for (const button of list.querySelectorAll('[data-heat-index]')) {
             const { name } = ranked[Number(button.dataset.heatIndex)];
