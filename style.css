@@ -2464,12 +2464,6 @@
     box-shadow: none;
 }
 
-.wbv-modal-heat .wbv-heat-book:hover,
-.wbv-modal-heat .wbv-heat-book[aria-expanded='true'] {
-    background: var(--wbv-h1);
-    border-color: var(--wbv-h2);
-}
-
 .wbv-heat-top[data-rank='1'] { grid-column: 2; }
 .wbv-heat-top[data-rank='2'] { grid-column: 1; }
 .wbv-heat-top[data-rank='3'] { grid-column: 3; }
@@ -2562,28 +2556,6 @@
     text-align: center;
     color: var(--wbv-ink-2);
 }
-
-.wbv-heat-detail {
-    margin: 3px 0 8px;
-    padding: 10px;
-    border-radius: 12px;
-    border: 1px solid var(--wbv-h2);
-    background: var(--wbv-h1);
-}
-
-.wbv-heat-detail h4 { margin: 0 0 5px; font-size: inherit; overflow-wrap: anywhere; }
-.wbv-heat-detail ul { list-style: none; margin: 0; padding: 0; }
-.wbv-heat-detail li {
-    display: flex;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 5px 0;
-    overflow-wrap: anywhere;
-    border-bottom: 1px solid var(--wbv-h1);
-}
-.wbv-heat-detail li:last-child { border-bottom: 0; }
-.wbv-heat-detail li span:last-child { flex: none; color: var(--wbv-ink-2); }
-.wbv-modal-heat .wbv-heat-detail p { margin: 0; }
 
 @media (max-width: 600px) {
     #wbv-portal > .wbv-modal-heat {
