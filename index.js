@@ -821,6 +821,9 @@ function mountShelfSettings() {
     const control = document.createElement('aside');
     control.id = 'wbv-shelf-settings';
     control.innerHTML = `
+        <button type="button" class="wbv-heat-button" aria-label="使用热度统计" title="使用热度统计" aria-haspopup="dialog">
+            <span class="wbv-heat-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+        </button>
         <button type="button" class="wbv-settings-button" aria-label="书架设置" title="书架设置"
             aria-controls="wbv-settings-panel" aria-expanded="false">
             <svg class="wbv-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -844,12 +847,13 @@ function mountShelfSettings() {
                 <small>只移动新导入的书；同名合并不改变原书位置。</small>
             </fieldset>
         </section>`;
-    // 挂在世界书抽屉自身，不依赖不同宿主或主题的标题栏、固定按钮及其布局。
+    // 统计与齿轮共享抽屉右上角的定位，不随书架卡片移动。
     const drawer = scope;
     const needsAnchor = getComputedStyle(drawer).position === 'static';
     if (needsAnchor) drawer.classList.add('wbv-settings-anchor');
     drawer.append(control);
-    const button = control.querySelector('button');
+    const heatButton = control.querySelector('.wbv-heat-button');
+    const button = control.querySelector('.wbv-settings-button');
     const panel = control.querySelector('section');
     const syncWidth = () => {
         if (drawer.clientWidth > 0) {
@@ -862,6 +866,11 @@ function mountShelfSettings() {
         panel.hidden = !open;
         button.setAttribute('aria-expanded', String(open));
     };
+    heatButton.addEventListener('click', () => {
+        setOpen(false);
+        heatButton.focus({ preventScroll: true });
+        showHeatStats();
+    });
     button.addEventListener('click', () => setOpen(panel.hidden));
     panel.addEventListener('change', ({ target }) => {
         const key = target.dataset.setting;
@@ -902,9 +911,6 @@ function shellHtml() {
     return `
 <button class="wbv-close" type="button" data-act="close-panel" title="收起面板" aria-label="收起面板">×</button>
 <div class="wbv-hero">
-    <button class="wbv-heat-button" type="button" data-act="heat-stats" title="使用热度统计" aria-label="使用热度统计" aria-haspopup="dialog">
-        <span class="wbv-heat-icon" aria-hidden="true"><i></i><i></i><i></i></span>
-    </button>
     <div class="wbv-nav">
         <button class="wbv-round" type="button" data-act="prev" aria-label="上一本">‹</button>
         <div class="wbv-title-block">
@@ -3422,9 +3428,6 @@ async function handleAction(action, el) {
     switch (action) {
         case 'close-panel':
             closePanel();
-            return;
-        case 'heat-stats':
-            showHeatStats();
             return;
         case 'toggle-global':
             await runBindingWrite(toggleGlobal);
