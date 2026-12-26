@@ -2541,7 +2541,7 @@ function showShelfEditSettings() {
             <h3>书架编辑设置</h3>
             <p>选择一种排序方式，保存后下次进入「编辑排序」会直接使用。</p>
             <div class="wbv-shelf-edit-options" role="radiogroup" aria-label="书架排序效果">
-                <label><input type="radio" name="wbv-edit-effect" value="drag"><span><strong>拖拽效果</strong><small>长按书籍后拖动，其他书依次让位；停在翻层箭头上可跨层。</small></span></label>
+                <label><input type="radio" name="wbv-edit-effect" value="drag"><span><strong>拖拽效果</strong><small>长按书籍后拖动，其他书依次让位；拖到书架左右边缘并停留即可自动翻层。</small></span></label>
                 <label><input type="radio" name="wbv-edit-effect" value="click"><span><strong>点击效果</strong><small>使用「书籍对换」「插书前」或「插书后」按钮，再点选书籍。</small></span></label>
             </div>
             <p data-role="prompt-error" role="alert" hidden></p>
@@ -2635,8 +2635,23 @@ function shelfSlotRect(book) {
     return { left: left - x, right: right - x, top: top - y, bottom: bottom - y };
 }
 
-function pointInShelfRect(rect, x, y) {
-    return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+function shelfDragEdge({ x, y }) {
+    const { left, right, top, bottom, width } = refs.shelfContent.getBoundingClientRect();
+    if (width < 64 || bottom <= top || y < top || y > bottom) return 0;
+    const reach = clamp(width * 0.08, 24, 42);
+    const outside = 20;
+    if (x >= left - outside && x <= left + reach) return -1;
+    if (x <= right + outside && x >= right - reach) return 1;
+    return 0;
+}
+
+function shelfDragCanFlip(direction) {
+    return direction < 0 ? !refs.pagePrev.disabled : direction > 0 && !refs.pageNext.disabled;
+}
+
+function shelfDragUsesEdge(drag) {
+    const edge = shelfDragEdge(drag);
+    return edge !== 0 && (shelfDragCanFlip(edge) || edge === drag.flippedEdge);
 }
 
 function shelfDragTarget(drag) {
@@ -2672,27 +2687,38 @@ function paintShelfDragGhost(drag) {
     drag.ghost.style.transform = `translate3d(${drag.x - drag.grabX}px, ${drag.y - drag.grabY}px, 0)`;
 }
 
-function trackShelfDragPage(drag) {
-    const hit = document.elementFromPoint(drag.x, drag.y)?.closest('.wbv-page-arrow');
-    const arrow = hit && !hit.disabled && (hit === refs.pagePrev || hit === refs.pageNext) ? hit : null;
-    if (arrow === drag.arrow) return Boolean(arrow);
+function clearShelfDragPage(drag) {
     clearTimeout(drag.flipTimer);
-    drag.arrow?.classList.remove('wbv-drag-page-target');
-    drag.arrow = arrow;
-    if (!arrow) return false;
-    arrow.classList.add('wbv-drag-page-target');
-    const direction = arrow === refs.pageNext ? 1 : -1;
-    const flip = () => {
-        if (shelfDrag !== drag || drag.arrow !== arrow || arrow.disabled
-            || !pointInShelfRect(arrow.getBoundingClientRect(), drag.x, drag.y)) return;
-        drag.slots = null;
-        setShelfPage(state.page + direction, direction);
-        if (shelfDrag !== drag) return;
-        if (arrow.disabled) trackShelfDragPage(drag);
-        else drag.flipTimer = setTimeout(flip, 690);
-    };
-    drag.flipTimer = setTimeout(flip, 440);
-    return true;
+    drag.flipDirection = 0;
+    refs.shelfContent.removeAttribute('data-drag-edge');
+}
+
+function trackShelfDragPage(drag) {
+    const edge = shelfDragEdge(drag);
+    if (edge !== drag.flippedEdge) drag.flippedEdge = 0;
+    const direction = shelfDragCanFlip(edge) ? edge : 0;
+    if (direction !== drag.flipDirection) {
+        clearShelfDragPage(drag);
+        if (direction) {
+            drag.flipDirection = direction;
+            refs.shelfContent.dataset.dragEdge = direction < 0 ? 'left' : 'right';
+            const flip = () => {
+                if (shelfDrag !== drag || direction !== drag.flipDirection) return;
+                if (shelfDragEdge(drag) !== direction || !shelfDragCanFlip(direction)) {
+                    clearShelfDragPage(drag);
+                    return;
+                }
+                drag.flippedEdge = direction;
+                drag.slots = null;
+                setShelfPage(state.page + direction, direction);
+                if (shelfDrag !== drag) return;
+                if (shelfDragCanFlip(direction)) drag.flipTimer = setTimeout(flip, 690);
+                else clearShelfDragPage(drag);
+            };
+            drag.flipTimer = setTimeout(flip, 440);
+        }
+    }
+    return direction !== 0 || (edge !== 0 && edge === drag.flippedEdge);
 }
 
 function liftShelfDrag(drag) {
@@ -2745,6 +2771,7 @@ function startShelfDrag(event) {
         id: event.pointerId, button, name, pinned, pinnedNames, original: list, preview: [...list],
         x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY,
         context: shelfDragContext(), controller: new AbortController(),
+        flipDirection: 0, flippedEdge: 0,
     };
     shelfDrag = drag;
     const { signal } = drag.controller;
@@ -2775,7 +2802,7 @@ function startShelfDrag(event) {
         drag.y = up.clientY;
         paintShelfDragGhost(drag);
         let accepted = false;
-        if (shelfDragIsCurrent(drag)) {
+        if (shelfDragIsCurrent(drag) && !shelfDragUsesEdge(drag)) {
             const last = drag.lastHit;
             // 松手坐标没变时沿用已画出的落点，不用换位后的坐标再算一次。
             if (last?.page === state.page && last.x === drag.x && last.y === drag.y) {
@@ -2818,13 +2845,12 @@ function finishShelfDrag({ redraw = false, animate = false } = {}) {
     if (!drag) return;
     shelfDrag = null;
     clearTimeout(drag.pressTimer);
-    clearTimeout(drag.flipTimer);
+    clearShelfDragPage(drag);
     cancelAnimationFrame(drag.frame || 0);
     drag.controller.abort();
     if (refs.shelfContent.hasPointerCapture(drag.id)) refs.shelfContent.releasePointerCapture(drag.id);
     if (!drag.ghost) return;
     const positions = animate ? shelfSortRects().set(drag.name, drag.ghost.getBoundingClientRect()) : null;
-    drag.arrow?.classList.remove('wbv-drag-page-target');
     drag.ghost.remove();
     root.classList.remove('wbv-dragging');
     cancelShelfSortMotion();
@@ -2905,7 +2931,7 @@ function renderSortControls(list = currentList()) {
     let hint;
     if (dragEnabled && list.length < 2) hint = '当前列表至少需要两本书才能排序。';
     else if (dragEnabled && state.shelfGroup === 'recent') hint = '最近编辑按保存时间显示；这里只能长按拖动置顶书。';
-    else if (dragEnabled) hint = '长按书籍再拖动，停在 ‹ / › 上可翻层。置顶书与普通书各自排序。';
+    else if (dragEnabled) hint = '长按书籍再拖动，停在书架左右边缘可翻层。置顶书与普通书各自排序。';
     else if (!mode) hint = '先选择排序方式。';
     else if (mode === 'pin') hint = state.shelfEditEffect === 'drag'
         ? '点书切换置顶；再点「置顶」可回到拖拽。完成排序后保存。'
