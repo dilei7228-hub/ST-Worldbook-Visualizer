@@ -682,7 +682,8 @@
     z-index: 2;
 }
 
-#wbv-root .wbv-spine {
+#wbv-root .wbv-spine,
+#wbv-portal .wbv-drag-ghost .wbv-spine {
     position: absolute;
     inset: 0;
     pointer-events: none;
@@ -700,7 +701,8 @@
     cursor: pointer;
 }
 
-#wbv-root .wbv-spine::before {
+#wbv-root .wbv-spine::before,
+#wbv-portal .wbv-drag-ghost .wbv-spine::before {
     content: '';
     position: absolute;
     left: 2px;
@@ -712,7 +714,8 @@
     box-shadow: 0 3px 0 var(--wbv-gl1);
 }
 
-#wbv-root .wbv-spine::after {
+#wbv-root .wbv-spine::after,
+#wbv-portal .wbv-drag-ghost .wbv-spine::after {
     content: '';
     position: absolute;
     left: 3px;
@@ -782,7 +785,8 @@
     }
 }
 
-#wbv-root .wbv-spine-title {
+#wbv-root .wbv-spine-title,
+#wbv-portal .wbv-drag-ghost .wbv-spine-title {
     position: absolute;
     top: 22px;
     left: 50%;
@@ -3406,6 +3410,120 @@
 #wbv-root.wbv-sorting .wbv-sort-source {
     outline: 2px solid var(--wbv-accent);
     outline-offset: -2px;
+}
+
+.wbv-shelf-edit-options {
+    display: grid;
+    gap: 8px;
+    margin-block: 12px;
+}
+
+.wbv-shelf-edit-options label {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px;
+    border: 1px solid var(--wbv-h3);
+    border-radius: 10px;
+    cursor: pointer;
+}
+
+.wbv-shelf-edit-options input {
+    appearance: auto;
+    flex: none;
+    inline-size: 1em;
+    block-size: 1em;
+    margin: 3px 0 0;
+    accent-color: var(--wbv-accent);
+}
+
+.wbv-shelf-edit-options strong,
+.wbv-shelf-edit-options small {
+    display: block;
+}
+
+.wbv-shelf-edit-options small {
+    color: var(--wbv-ink-2);
+    margin-block-start: 2px;
+}
+
+#wbv-root.wbv-drag-sort .wbv-drag-ready {
+    cursor: grab;
+    /* 从书上开始的手势用于拖拽；仍可从书架空白处滚动页面。 */
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
+#wbv-root.wbv-drag-sort .wbv-shelf-book {
+    --wbv-flip-time: 0s;
+}
+
+#wbv-root.wbv-drag-sort .wbv-shelf-book:not(.is-active):hover .wbv-spine {
+    transform: none;
+}
+
+#wbv-root.wbv-dragging .wbv-drag-ready {
+    cursor: grabbing;
+}
+
+#wbv-root.wbv-dragging .wbv-drag-slot {
+    /* 保留空槽的尺寸，但同一时刻只绘制跟手的那一本。 */
+    visibility: hidden;
+}
+
+#wbv-root .wbv-pager .wbv-drag-page-target:not(:disabled) {
+    background: var(--wbv-a2);
+    outline: 2px solid var(--wbv-accent);
+    outline-offset: -2px;
+}
+
+#wbv-portal > .wbv-drag-ghost {
+    position: absolute;
+    z-index: 2;
+    inset: 0 auto auto 0;
+    pointer-events: none;
+    box-sizing: border-box;
+    color: var(--wbv-ink);
+    filter: drop-shadow(0 6px 6px var(--wbv-sh2));
+    will-change: transform;
+}
+
+#wbv-portal .wbv-drag-ghost .wbv-shelf-front {
+    display: none;
+}
+
+#wbv-portal .wbv-drag-ghost .wbv-spine-pin {
+    position: absolute;
+    bottom: 19px;
+    inset-inline: 0;
+    text-align: center;
+    color: var(--wbv-spine-ink);
+    font-size: 10px;
+}
+
+#wbv-portal .wbv-drag-ghost.wbv-bookcard {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 1px 5px;
+    line-height: 1.1;
+}
+
+#wbv-portal .wbv-drag-ghost .wbv-face,
+#wbv-portal .wbv-drag-ghost .wbv-book-caption {
+    width: 100%;
+}
+
+#wbv-portal .wbv-drag-ghost .wbv-book-caption {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+    font-size: 11px;
+    text-align: center;
+    text-shadow: 0 1px 3px var(--wbv-shadow);
 }
 
 .wbv-modal [data-role="prompt-error"] {
