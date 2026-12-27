@@ -1026,7 +1026,9 @@ function shellHtml() {
             </div>
             <div class="wbv-batch-actions wbv-favorite-actions" data-role="favorite-actions" hidden>
                 <select data-role="favorite-target" aria-label="收藏文件夹"></select>
-                <button type="button" data-act="favorite-save" disabled>收藏所选</button>
+                <select data-role="favorite-entry" aria-label="要复制的收藏条目" disabled></select>
+                <button type="button" data-role="favorite-save" data-act="favorite-save" title="将目录勾选项收藏到所选文件夹" disabled>收藏所选</button>
+                <button type="button" data-role="favorite-insert" data-act="favorite-insert" title="将下拉框选中的收藏条目复制到当前世界书" disabled>复制至世界书</button>
             </div>
         </div>
         <div id="wbv-replace-tools" class="wbv-batch-tools" data-role="replace-tools" hidden>
@@ -1104,7 +1106,7 @@ function cacheRefs() {
     refs.batchCount = get('batch-count');
     refs.batchActions = get('batch-actions');
     refs.batchButtons = refs.batchActions.querySelectorAll('button');
-    for (const role of ['replace-tools', 'replace-find', 'replace-value', 'replace-titles', 'replace-apply', 'replace-count', 'replace-result', 'copy-tools', 'copy-target', 'copy-apply', 'move-apply', 'copy-hint']) {
+    for (const role of ['replace-tools', 'replace-find', 'replace-value', 'replace-titles', 'replace-apply', 'replace-count', 'replace-result', 'copy-tools', 'copy-target', 'copy-apply', 'move-apply', 'copy-hint', 'favorite-actions', 'favorite-target', 'favorite-entry', 'favorite-save', 'favorite-insert']) {
         const key = role.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
         refs[key] = get(role);
     }
@@ -3109,7 +3111,7 @@ function entryTitle(entry) {
         || `条目 ${entry.uid}`;
 }
 
-function renderTocGroups() {
+function renderTocGroups(preferredFavoriteFolder) {
     if (!refs.tocGroups) return;
     if (state.reader.batchMode === 'favorite') {
         const library = readEntryFavorites();
@@ -3118,10 +3120,14 @@ function renderTocGroups() {
         refs.tocGroups.innerHTML = [...favoriteFolders(library).map((folder) =>
             `<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-open" data-folder="${esc(folder)}" aria-haspopup="dialog">${esc(folder || DEFAULT_FAVORITE_FOLDER)} <small>${counts.get(folder) ?? 0}</small></button>`),
         '<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-folder-manage" aria-haspopup="dialog">管理文件夹</button>'].join('');
-        const target = refs.openbook.querySelector('[data-role="favorite-target"]');
+        const target = refs.favoriteTarget;
         const previous = target.value;
+        const next = preferredFavoriteFolder ?? previous;
         target.replaceChildren(...favoriteFolders(library).map((folder) => new Option(folder || DEFAULT_FAVORITE_FOLDER, folder)));
-        target.value = library.folders.includes(previous) ? previous : '';
+        target.value = library.folders.includes(next) ? next : '';
+        if (target.value !== previous) refs.favoriteEntry.value = '';
+        renderFavoriteEntryOptions(library);
+        updateBatchControls();
         return;
     }
     const name = state.reader.name;
@@ -3245,7 +3251,8 @@ function resetBatchMode() {
     refs.replaceTitles.checked = false;
     refs.replaceResult.textContent = '';
     refs.copyTarget.value = '';
-    refs.openbook.querySelector('[data-role="favorite-target"]').value = '';
+    refs.favoriteTarget.value = '';
+    refs.favoriteEntry.value = '';
 }
 
 function updateCopyTargets() {
@@ -3272,10 +3279,11 @@ function updateBatchControls(total = refs.tocList.querySelectorAll('.wbv-toc-row
     }
     refs.batchTools.hidden = !isSelectingEntries();
     refs.batchActions.hidden = batchMode !== 'select';
-    const favoriteActions = refs.openbook.querySelector('[data-role="favorite-actions"]');
-    favoriteActions.hidden = batchMode !== 'favorite';
-    favoriteActions.querySelector('select').disabled = loading || busy;
-    favoriteActions.querySelector('button').disabled = loading || busy || !batchUids.size;
+    refs.favoriteActions.hidden = batchMode !== 'favorite';
+    refs.favoriteTarget.disabled = loading || busy;
+    refs.favoriteEntry.disabled = loading || busy || refs.favoriteEntry.options.length < 2;
+    refs.favoriteSave.disabled = loading || busy || !batchUids.size;
+    refs.favoriteInsert.disabled = refs.favoriteEntry.disabled || !refs.favoriteEntry.value;
     refs.batchCount.textContent = busy && isSelectingEntries() ? '正在保存…' : `已选 ${batchUids.size} 项`;
     refs.batchAll.checked = total > 0 && batchUids.size === total;
     refs.batchAll.indeterminate = batchUids.size > 0 && batchUids.size < total;
@@ -3737,7 +3745,11 @@ function onRootChange(event) {
             batchUids.delete(event.target.dataset.uid);
         }
         syncBatchChecks();
-    } else if (role === 'copy-target') {
+    } else if (role === 'favorite-target') {
+        refs.favoriteEntry.value = '';
+        renderFavoriteEntryOptions();
+        updateBatchControls();
+    } else if (role === 'copy-target' || role === 'favorite-entry') {
         updateBatchControls();
     } else if (role === 'cover-file') {
         const file = event.target.files?.[0];
@@ -3950,6 +3962,9 @@ async function handleAction(action, el) {
         }
         case 'favorite-save':
             if (!el.disabled && state.reader.batchMode === 'favorite') await saveSelectedFavorites();
+            return;
+        case 'favorite-insert':
+            if (!el.disabled && state.reader.batchMode === 'favorite') await insertSelectedFavorite();
             return;
         case 'favorite-folder-manage':
             if (state.reader.batchMode === 'favorite') openFavoriteFolderManager();
@@ -4366,8 +4381,7 @@ function openFavoriteFolderManager() {
         clearPending();
         render();
         list.scrollTop = list.scrollHeight;
-        renderTocGroups();
-        refs.openbook.querySelector('[data-role="favorite-target"]').value = folder;
+        renderTocGroups(folder);
         input.value = '';
         input.focus({ preventScroll: true });
         status.textContent = `已添加「${folder}」`;
@@ -4415,7 +4429,7 @@ function openFavoriteFolderManager() {
 
 async function saveSelectedFavorites() {
     const uids = [...state.reader.batchUids];
-    const folder = refs.openbook.querySelector('[data-role="favorite-target"]').value;
+    const folder = refs.favoriteTarget.value;
     if (!uids.length) return;
     await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
         snapshotDirtyEditors();
@@ -4446,6 +4460,40 @@ async function saveSelectedFavorites() {
         toast(added ? `已收藏 ${added} 项到「${target || DEFAULT_FAVORITE_FOLDER}」${skipped ? `，跳过 ${skipped} 项已收藏条目` : ''}`
             : '所选条目已经收藏，可在收藏文件夹中调整分类');
     }, '无法读取所选条目，收藏未保存');
+}
+
+function renderFavoriteEntryOptions(library = readEntryFavorites()) {
+    const select = refs.favoriteEntry;
+    const previous = select.value;
+    const items = library.items.filter((item) => item.folder === refs.favoriteTarget.value);
+    const placeholder = new Option(items.length ? '选择要复制的收藏条目' : '此文件夹暂无收藏条目', '');
+    placeholder.disabled = true;
+    select.replaceChildren(placeholder, ...items.map((item) =>
+        new Option(`${entryTitle(item.entry)}（收藏自：${item.sourceBook}）`, item.id)));
+    select.value = items.some((item) => item.id === previous) ? previous : '';
+}
+
+async function insertSelectedFavorite() {
+    if (typeof adapter.insertFavoriteEntries !== 'function') return toast('当前环境不支持复制收藏条目');
+    const id = refs.favoriteEntry.value;
+    const item = id && readEntryFavorites().items.find((item) => item.id === id && item.folder === refs.favoriteTarget.value);
+    if (!item) {
+        renderTocGroups();
+        return toast('收藏列表已变化，请重新选择');
+    }
+    await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
+        const { data } = await currentAdapter.insertFavoriteEntries(name, [item]);
+        if (!isCurrent()) return;
+        state.reader.data = data;
+        if (state.selected === name) state.selectedData = data;
+        bookTokenMetrics.delete(name);
+        rememberBookMetrics(name, data);
+        refs.favoriteEntry.value = '';
+        renderReader();
+        renderShelf();
+        renderTop();
+        toast(`已复制到「${name}」，收藏原样保留`);
+    }, '未能确认复制成功，请先检查当前世界书是否已有新条目');
 }
 
 function favoriteEntryDetails({ entry }) {
