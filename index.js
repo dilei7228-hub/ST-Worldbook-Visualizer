@@ -1007,8 +1007,8 @@ function shellHtml() {
             <div class="wbv-toc-tools" role="group" aria-label="目录工具">
                 <button class="wbv-batch-toggle wbv-favorite-toggle" type="button" data-mode="favorite" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-toc-groups wbv-batch-tools" disabled><span class="wbv-favorite-star" aria-hidden="true"></span>收藏</button>
                 <button class="wbv-batch-toggle" type="button" data-mode="select" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools" disabled>批量选择</button>
-                <button class="wbv-batch-toggle" type="button" data-mode="replace" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-replace-tools" disabled>批量替换</button>
-                <button class="wbv-batch-toggle" type="button" data-mode="copy" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools wbv-copy-tools" disabled>迁移条目</button>
+                <button class="wbv-batch-toggle" type="button" data-mode="replace" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-replace-tools" disabled>替换</button>
+                <button class="wbv-batch-toggle" type="button" data-mode="copy" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools wbv-copy-tools" disabled>迁移</button>
             </div>
         </div>
         <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
@@ -1025,7 +1025,7 @@ function shellHtml() {
                 <button type="button" data-act="batch-apply" data-change="green">🟢 设为绿灯</button>
             </div>
             <div class="wbv-batch-actions wbv-favorite-actions" data-role="favorite-actions" hidden>
-                <label>存入 <select data-role="favorite-target" aria-label="收藏文件夹"></select></label>
+                <select data-role="favorite-target" aria-label="收藏文件夹"></select>
                 <button type="button" data-act="favorite-save" disabled>收藏所选</button>
             </div>
         </div>
@@ -3117,7 +3117,7 @@ function renderTocGroups() {
         for (const item of library.items) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1);
         refs.tocGroups.innerHTML = [...favoriteFolders(library).map((folder) =>
             `<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-open" data-folder="${esc(folder)}" aria-haspopup="dialog">${esc(folder || DEFAULT_FAVORITE_FOLDER)} <small>${counts.get(folder) ?? 0}</small></button>`),
-        '<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-folder-add">＋添加文件夹</button>'].join('');
+        '<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-folder-manage" aria-haspopup="dialog">管理文件夹</button>'].join('');
         const target = refs.openbook.querySelector('[data-role="favorite-target"]');
         const previous = target.value;
         target.replaceChildren(...favoriteFolders(library).map((folder) => new Option(folder || DEFAULT_FAVORITE_FOLDER, folder)));
@@ -3951,8 +3951,8 @@ async function handleAction(action, el) {
         case 'favorite-save':
             if (!el.disabled && state.reader.batchMode === 'favorite') await saveSelectedFavorites();
             return;
-        case 'favorite-folder-add':
-            if (state.reader.batchMode === 'favorite') await addFavoriteFolder();
+        case 'favorite-folder-manage':
+            if (state.reader.batchMode === 'favorite') openFavoriteFolderManager();
             return;
         case 'favorite-open':
             if (state.reader.batchMode === 'favorite') openFavoriteFolder(el.dataset.folder);
@@ -4299,25 +4299,118 @@ function relinkFavoriteOrigins(book, { renameTo, removeUids } = {}) {
     if (changed && !saveEntryFavorites({ ...library, items })) toast('世界书已更新，但未能同步收藏星标');
 }
 
-async function addFavoriteFolder() {
+function openFavoriteFolderManager() {
     const { session, name } = state.reader;
     if (state.reader.loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
-    const validate = (value) => {
-        const folder = value.trim();
-        if (!folder) throw new Error('请输入文件夹名称');
-        if (folder.length > 40) throw new Error('文件夹名称不能超过 40 个字符');
-        if (folder === DEFAULT_FAVORITE_FOLDER || readEntryFavorites().folders.includes(folder)) throw new Error('已有同名文件夹');
-        return folder;
+    const isCurrent = () => state.reader.session === session && state.reader.batchMode === 'favorite';
+    const { body, close, onDismiss } = openModal(`
+        <header class="wbv-favorite-modal-head"><h3>管理收藏文件夹</h3>
+            <button type="button" data-favorite-close aria-label="关闭文件夹管理" autofocus>×</button></header>
+        <form class="wbv-favorite-manager-add">
+            <input type="text" maxlength="40" aria-label="新文件夹名称" placeholder="输入新文件夹名称" autocomplete="off">
+            <button type="submit">添加文件夹</button>
+        </form>
+        <div class="wbv-favorite-list" data-favorite-manager-list role="region" aria-label="现有收藏文件夹" tabindex="0"></div>
+        <div class="wbv-favorite-manager-confirm" data-favorite-confirm hidden>
+            <p data-favorite-confirm-text></p>
+            <div><button type="button" data-favorite-cancel-delete>取消</button>
+                <button type="button" data-favorite-confirm-delete>确认删除</button></div>
+        </div>
+        <p class="wbv-favorite-manager-status" role="status"></p>`, 'wbv-modal-favorites wbv-favorite-manager');
+    const form = body.querySelector('form');
+    const input = form.querySelector('input');
+    const list = body.querySelector('[data-favorite-manager-list]');
+    const status = body.querySelector('[role="status"]');
+    const confirm = body.querySelector('[data-favorite-confirm]');
+    const confirmText = body.querySelector('[data-favorite-confirm-text]');
+    const cancelDelete = body.querySelector('[data-favorite-cancel-delete]');
+    const confirmDelete = body.querySelector('[data-favorite-confirm-delete]');
+    let pending = null;
+    const render = () => {
+        const library = readEntryFavorites();
+        const counts = new Map();
+        for (const item of library.items) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1);
+        list.innerHTML = favoriteFolders(library).map((folder) => `<div class="wbv-favorite-manager-row">
+            <span><strong>${esc(folder || DEFAULT_FAVORITE_FOLDER)}</strong> <small>${counts.get(folder) ?? 0} 项</small></span>
+            ${folder ? `<button type="button" data-favorite-delete="${esc(folder)}" aria-label="删除文件夹：${esc(folder)}">删除</button>`
+                : '<small>不可删除</small>'}
+        </div>`).join('');
     };
-    const folder = await promptDialog({ title: '添加收藏文件夹', text: '所有世界书都可以使用这个文件夹。',
-        placeholder: '输入文件夹名称', confirm: '添加', validate });
-    if (!folder || state.reader.session !== session || state.reader.batchMode !== 'favorite') return;
-    const library = readEntryFavorites();
-    if (library.folders.includes(folder)) return toast('已有同名文件夹');
-    if (!saveEntryFavorites({ ...library, folders: [...library.folders, folder] })) return toast('文件夹未保存，请检查本机存储空间');
-    renderTocGroups();
-    refs.openbook.querySelector('[data-role="favorite-target"]').value = folder;
-    toast(`已添加「${folder}」`);
+    const clearPending = ({ restoreFocus = false } = {}) => {
+        const previous = pending;
+        pending = null;
+        confirm.hidden = true;
+        if (restoreFocus) [...list.querySelectorAll('[data-favorite-delete]')]
+            .find((button) => button.dataset.favoriteDelete === previous)?.focus({ preventScroll: true });
+    };
+    const finish = () => {
+        close();
+        if (isCurrent()) refs.tocGroups.querySelector('[data-act="favorite-folder-manage"]')?.focus({ preventScroll: true });
+    };
+    onDismiss(finish);
+    body.querySelector('[data-favorite-close]').addEventListener('click', finish);
+    form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!isCurrent()) return;
+        const folder = input.value.trim();
+        const library = readEntryFavorites();
+        if (!folder || folder.length > 40 || folder === DEFAULT_FAVORITE_FOLDER || library.folders.includes(folder)) {
+            status.textContent = !folder ? '请输入文件夹名称' : folder.length > 40 ? '文件夹名称不能超过 40 个字符' : '已有同名文件夹';
+            input.focus();
+            return;
+        }
+        if (!saveEntryFavorites({ ...library, folders: [...library.folders, folder] })) {
+            status.textContent = '文件夹未保存，请检查本机存储空间';
+            return;
+        }
+        clearPending();
+        render();
+        list.scrollTop = list.scrollHeight;
+        renderTocGroups();
+        refs.openbook.querySelector('[data-role="favorite-target"]').value = folder;
+        input.value = '';
+        input.focus({ preventScroll: true });
+        status.textContent = `已添加「${folder}」`;
+    });
+    list.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-favorite-delete]');
+        if (!button || !isCurrent()) return;
+        pending = button.dataset.favoriteDelete;
+        confirmText.textContent = `删除「${pending}」？其中的收藏将移到默认文件夹，不会被删除。`;
+        status.textContent = '';
+        confirm.hidden = false;
+        cancelDelete.focus({ preventScroll: true });
+    });
+    cancelDelete.addEventListener('click', () => clearPending({ restoreFocus: true }));
+    confirmDelete.addEventListener('click', () => {
+        if (!pending || !isCurrent()) return;
+        const folder = pending;
+        const library = readEntryFavorites();
+        if (!library.folders.includes(folder)) {
+            clearPending();
+            render();
+            renderTocGroups();
+            list.focus({ preventScroll: true });
+            status.textContent = '该文件夹已经不存在';
+            return;
+        }
+        let moved = 0;
+        const items = library.items.map((item) => {
+            if (item.folder !== folder) return item;
+            moved++;
+            return { ...item, folder: '' };
+        });
+        if (!saveEntryFavorites({ folders: library.folders.filter((item) => item !== folder), items })) {
+            status.textContent = '删除未保存，请检查本机存储空间';
+            return;
+        }
+        clearPending();
+        render();
+        renderTocGroups();
+        list.focus({ preventScroll: true });
+        status.textContent = `已删除「${folder}」${moved ? `，${moved} 项收藏已移到默认文件夹` : ''}`;
+    });
+    render();
 }
 
 async function saveSelectedFavorites() {
