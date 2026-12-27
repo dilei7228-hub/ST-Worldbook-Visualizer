@@ -2588,11 +2588,11 @@
 #wbv-root .wbv-favorite-folder small { font-variant-numeric: tabular-nums; }
 #wbv-root .wbv-favorite-actions:not([hidden]) {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 7px;
     width: min(100%, 16rem);
 }
-#wbv-root .wbv-favorite-actions select[data-role='favorite-target'] { width: 100%; min-height: 30px; font-size: 12px; }
+#wbv-root .wbv-favorite-actions select { grid-column: 1 / -1; width: 100%; min-height: 30px; font-size: 12px; text-overflow: ellipsis; }
 #wbv-root .wbv-favorite-actions button { min-height: 34px; font-size: 12px; font-weight: 700; }
 #wbv-root .wbv-favorite-actions button:not(:disabled) { background: var(--wbv-a2); border-color: var(--wbv-a3); }
 #wbv-root .wbv-favorite-actions button:hover:not(:disabled) { border-color: var(--wbv-a4); }
