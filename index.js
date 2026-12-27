@@ -1005,13 +1005,14 @@ function shellHtml() {
         <div class="wbv-toc-head">
             <span class="wbv-toc-title">目录</span>
             <div class="wbv-toc-tools" role="group" aria-label="目录工具">
+                <button class="wbv-batch-toggle wbv-favorite-toggle" type="button" data-mode="favorite" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-toc-groups wbv-batch-tools" disabled><span class="wbv-favorite-star" aria-hidden="true"></span>收藏</button>
                 <button class="wbv-batch-toggle" type="button" data-mode="select" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools" disabled>批量选择</button>
                 <button class="wbv-batch-toggle" type="button" data-mode="replace" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-replace-tools" disabled>批量替换</button>
                 <button class="wbv-batch-toggle" type="button" data-mode="copy" data-act="batch-toggle" aria-expanded="false" aria-controls="wbv-batch-tools wbv-copy-tools" disabled>迁移条目</button>
             </div>
         </div>
         <input class="wbv-toc-search" type="search" data-role="toc-search" placeholder="搜索主条目，快速跳转" autocomplete="off">
-        <div class="wbv-toc-groups" data-role="toc-groups"></div>
+        <div id="wbv-toc-groups" class="wbv-toc-groups" data-role="toc-groups"></div>
         <div id="wbv-batch-tools" class="wbv-batch-tools" data-role="batch-tools" hidden>
             <div class="wbv-batch-selection">
                 <label><input type="checkbox" data-role="batch-all"> 全选当前结果</label>
@@ -1022,6 +1023,10 @@ function shellHtml() {
                 <button type="button" data-act="batch-apply" data-change="disable">禁用</button>
                 <button type="button" data-act="batch-apply" data-change="blue">🔵 设为蓝灯</button>
                 <button type="button" data-act="batch-apply" data-change="green">🟢 设为绿灯</button>
+            </div>
+            <div class="wbv-batch-actions wbv-favorite-actions" data-role="favorite-actions" hidden>
+                <label>存入 <select data-role="favorite-target" aria-label="收藏文件夹"></select></label>
+                <button type="button" data-act="favorite-save" disabled>收藏所选</button>
             </div>
         </div>
         <div id="wbv-replace-tools" class="wbv-batch-tools" data-role="replace-tools" hidden>
@@ -1458,6 +1463,7 @@ function renameVisuals(oldName, newName) {
         if (!state.orderDirty && !saveShelfOrder()) toast('重命名后未能保存书架顺序');
     }
     renameHeatBook(oldName, newName);
+    relinkFavoriteOrigins(oldName, { renameTo: newName });
     if (state.recentEdits.has(oldName)) {
         state.recentEdits.set(newName, Math.max(state.recentEdits.get(newName) ?? 0, state.recentEdits.get(oldName)));
         state.recentEdits.delete(oldName);
@@ -3105,6 +3111,19 @@ function entryTitle(entry) {
 
 function renderTocGroups() {
     if (!refs.tocGroups) return;
+    if (state.reader.batchMode === 'favorite') {
+        const library = readEntryFavorites();
+        const counts = new Map();
+        for (const item of library.items) counts.set(item.folder, (counts.get(item.folder) ?? 0) + 1);
+        refs.tocGroups.innerHTML = [...favoriteFolders(library).map((folder) =>
+            `<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-open" data-folder="${esc(folder)}" aria-haspopup="dialog">${esc(folder || DEFAULT_FAVORITE_FOLDER)} <small>${counts.get(folder) ?? 0}</small></button>`),
+        '<button class="wbv-toc-group wbv-favorite-folder" type="button" data-act="favorite-folder-add">＋添加文件夹</button>'].join('');
+        const target = refs.openbook.querySelector('[data-role="favorite-target"]');
+        const previous = target.value;
+        target.replaceChildren(...favoriteFolders(library).map((folder) => new Option(folder || DEFAULT_FAVORITE_FOLDER, folder)));
+        target.value = library.folders.includes(previous) ? previous : '';
+        return;
+    }
     const name = state.reader.name;
     const { groups } = entryGroupsOf(name);
     if (state.reader.group && !groups.includes(state.reader.group)) state.reader.group = null;
@@ -3146,8 +3165,11 @@ function renderTocList() {
     }
 
     const query = state.reader.query.trim().toLowerCase();
-    const groupFilter = state.reader.group;
+    const groupFilter = state.reader.batchMode === 'favorite' ? null : state.reader.group;
     const groupMap = entryGroupsOf(name).members;
+    const starred = new Set(readEntryFavorites().items
+        .filter((item) => item.sourceBook === name && item.sourcePresent)
+        .map((item) => item.sourceUid));
 
     const entries = Object.values(data.entries)
         .filter((entry) => entry && typeof entry === 'object')
@@ -3194,7 +3216,7 @@ function renderTocList() {
         if (!list.length) return '';
         return `<details class="wbv-toc-section" ${open ? 'open' : ''}>
             <summary>${title} <b>${list.length}</b><span class="wbv-toc-hint">${hint}</span></summary>
-            ${list.map((entry) => tocRowHtml(entry, groupMap)
+            ${list.map((entry) => tocRowHtml(entry, groupMap, starred.has(String(entry.uid)))
                 + (openUids.includes(String(entry.uid)) ? entryEditorHtml(entry.raw) : '')).join('')}
         </details>`;
     };
@@ -3212,7 +3234,7 @@ function renderTocList() {
 }
 
 function isSelectingEntries() {
-    return ['select', 'copy'].includes(state.reader.batchMode);
+    return ['select', 'copy', 'favorite'].includes(state.reader.batchMode);
 }
 
 function resetBatchMode() {
@@ -3223,6 +3245,7 @@ function resetBatchMode() {
     refs.replaceTitles.checked = false;
     refs.replaceResult.textContent = '';
     refs.copyTarget.value = '';
+    refs.openbook.querySelector('[data-role="favorite-target"]').value = '';
 }
 
 function updateCopyTargets() {
@@ -3244,11 +3267,15 @@ function updateBatchControls(total = refs.tocList.querySelectorAll('.wbv-toc-row
     const hasEntries = countEntries(state.reader.data) > 0;
     for (const button of refs.batchToggles) {
         const mode = button.dataset.mode;
-        button.disabled = loading || busy || (mode !== batchMode && !hasEntries);
+        button.disabled = loading || busy || (mode === 'favorite' ? !state.reader.data : mode !== batchMode && !hasEntries);
         button.setAttribute('aria-expanded', String(mode === batchMode));
     }
     refs.batchTools.hidden = !isSelectingEntries();
     refs.batchActions.hidden = batchMode !== 'select';
+    const favoriteActions = refs.openbook.querySelector('[data-role="favorite-actions"]');
+    favoriteActions.hidden = batchMode !== 'favorite';
+    favoriteActions.querySelector('select').disabled = loading || busy;
+    favoriteActions.querySelector('button').disabled = loading || busy || !batchUids.size;
     refs.batchCount.textContent = busy && isSelectingEntries() ? '正在保存…' : `已选 ${batchUids.size} 项`;
     refs.batchAll.checked = total > 0 && batchUids.size === total;
     refs.batchAll.indeterminate = batchUids.size > 0 && batchUids.size < total;
@@ -3317,7 +3344,7 @@ function restoreDirtyEditors() {
     }
 }
 
-function tocRowHtml(entry, groupMap) {
+function tocRowHtml(entry, groupMap, starred) {
     const off = entry.disable ? 'is-off' : '';
     const opened = state.reader.openUids.includes(String(entry.uid));
     const title = entryTitle(entry);
@@ -3329,7 +3356,7 @@ function tocRowHtml(entry, groupMap) {
     const nextLight = entry.constant ? '绿灯' : '蓝灯';
     const main = `<span class="wbv-toc-main">
         <span class="wbv-toc-text">
-            <span class="wbv-toc-name">${esc(title)}</span>
+            <span class="wbv-toc-name">${starred ? '<span class="wbv-favorite-star" role="img" aria-label="已收藏的原条目" title="已收藏的原条目"></span> ' : ''}${esc(title)}</span>
             <span class="wbv-toc-keys">${esc(keys || '未设置关键词')}</span>
         </span>
     </span>`;
@@ -3916,10 +3943,20 @@ async function handleAction(action, el) {
             const next = state.reader.batchMode === mode ? null : mode;
             resetBatchMode();
             state.reader.batchMode = next;
+            renderTocGroups();
             renderTocList();
             if (next === 'replace') refs.replaceFind.focus({ preventScroll: true });
             return;
         }
+        case 'favorite-save':
+            if (!el.disabled && state.reader.batchMode === 'favorite') await saveSelectedFavorites();
+            return;
+        case 'favorite-folder-add':
+            if (state.reader.batchMode === 'favorite') await addFavoriteFolder();
+            return;
+        case 'favorite-open':
+            if (state.reader.batchMode === 'favorite') openFavoriteFolder(el.dataset.folder);
+            return;
         case 'batch-apply':
             if (state.reader.batchMode === 'select') await applyReaderChange([...state.reader.batchUids], el.dataset.change, { batch: true });
             return;
@@ -4218,6 +4255,260 @@ async function replaceReaderText(countOnly) {
     if (state.reader.session === session && status.isConnected && ['正在统计…', '正在保存…'].includes(status.textContent)) {
         status.textContent = '操作未完成，请刷新目录后重试。';
     }
+}
+
+const DEFAULT_FAVORITE_FOLDER = '默认文件夹';
+let favoriteStorageCache = null;
+
+function favoriteStorageKey() {
+    return `wbv-entry-favorites-v1:${adapter?.getAccountHandle?.() || 'default-user'}`;
+}
+
+function readEntryFavorites() {
+    const key = favoriteStorageKey();
+    let raw = null;
+    try { raw = globalThis.localStorage.getItem(key); } catch { /* 保存时会明确提示失败。 */ }
+    if (favoriteStorageCache?.key === key && favoriteStorageCache.raw === raw) return favoriteStorageCache.library;
+    let data;
+    try { data = JSON.parse(raw); } catch { /* 忽略旧的损坏记录。 */ }
+    const folders = [...new Set(Array.isArray(data?.folders) ? data.folders.filter((folder) => typeof folder === 'string' && folder) : [])];
+    const items = Array.isArray(data?.items) ? data.items.filter((item) => item && typeof item.id === 'string'
+        && typeof item.sourceBook === 'string' && typeof item.sourceUid === 'string' && item.entry && typeof item.entry === 'object')
+        .map((item) => ({ ...item, folder: folders.includes(item.folder) ? item.folder : '' })) : [];
+    const library = { folders, items };
+    favoriteStorageCache = { key, raw, library };
+    return library;
+}
+
+const favoriteFolders = (library) => ['', ...library.folders];
+
+function saveEntryFavorites(library) {
+    if (!writeJson(favoriteStorageKey(), library)) return false;
+    favoriteStorageCache = null;
+    return true;
+}
+
+function relinkFavoriteOrigins(book, { renameTo, removeUids } = {}) {
+    const library = readEntryFavorites();
+    let changed = false;
+    const items = library.items.map((item) => {
+        if (!item.sourcePresent || item.sourceBook !== book || (removeUids && !removeUids.has(item.sourceUid))) return item;
+        changed = true;
+        return renameTo ? { ...item, sourceBook: renameTo } : { ...item, sourcePresent: false };
+    });
+    if (changed && !saveEntryFavorites({ ...library, items })) toast('世界书已更新，但未能同步收藏星标');
+}
+
+async function addFavoriteFolder() {
+    const { session, name } = state.reader;
+    if (state.reader.loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+    const validate = (value) => {
+        const folder = value.trim();
+        if (!folder) throw new Error('请输入文件夹名称');
+        if (folder.length > 40) throw new Error('文件夹名称不能超过 40 个字符');
+        if (folder === DEFAULT_FAVORITE_FOLDER || readEntryFavorites().folders.includes(folder)) throw new Error('已有同名文件夹');
+        return folder;
+    };
+    const folder = await promptDialog({ title: '添加收藏文件夹', text: '所有世界书都可以使用这个文件夹。',
+        placeholder: '输入文件夹名称', confirm: '添加', validate });
+    if (!folder || state.reader.session !== session || state.reader.batchMode !== 'favorite') return;
+    const library = readEntryFavorites();
+    if (library.folders.includes(folder)) return toast('已有同名文件夹');
+    if (!saveEntryFavorites({ ...library, folders: [...library.folders, folder] })) return toast('文件夹未保存，请检查本机存储空间');
+    renderTocGroups();
+    refs.openbook.querySelector('[data-role="favorite-target"]').value = folder;
+    toast(`已添加「${folder}」`);
+}
+
+async function saveSelectedFavorites() {
+    const uids = [...state.reader.batchUids];
+    const folder = refs.openbook.querySelector('[data-role="favorite-target"]').value;
+    if (!uids.length) return;
+    await runBulkReaderTask(async ({ name, isCurrent, currentAdapter }) => {
+        snapshotDirtyEditors();
+        if (uids.some((uid) => state.reader.drafts.has(uid))) return toast('所选条目有未保存的修改，请先保存再收藏');
+        const book = await (currentAdapter.readBook?.(name) ?? currentAdapter.openBook(name));
+        if (!isCurrent()) return;
+        const snapshots = uids.map((uid) => entryVersionData(book, uid));
+        if (snapshots.some((item) => !item)) return toast('部分条目已不存在，请刷新目录后重新勾选');
+        const library = readEntryFavorites();
+        const target = library.folders.includes(folder) ? folder : '';
+        const starred = new Set(library.items.filter((item) => item.sourceBook === name && item.sourcePresent)
+            .map((item) => item.sourceUid));
+        const savedAt = Date.now();
+        const items = [...library.items];
+        snapshots.forEach(({ entry, original }, index) => {
+            const uid = uids[index];
+            if (starred.has(uid)) return;
+            let id = globalThis.crypto?.randomUUID?.() ?? `${savedAt}-${Math.random().toString(36).slice(2)}`;
+            while (items.some((item) => item.id === id)) id += '-';
+            items.push({ id, folder: target, sourceBook: name, sourceUid: uid, sourcePresent: true, savedAt, entry, original });
+        });
+        const added = items.length - library.items.length;
+        const skipped = uids.length - added;
+        if (added && !saveEntryFavorites({ ...library, items })) return toast('收藏未保存，请检查本机存储空间');
+        state.reader.batchUids.clear();
+        renderTocGroups();
+        renderTocList();
+        toast(added ? `已收藏 ${added} 项到「${target || DEFAULT_FAVORITE_FOLDER}」${skipped ? `，跳过 ${skipped} 项已收藏条目` : ''}`
+            : '所选条目已经收藏，可在收藏文件夹中调整分类');
+    }, '无法读取所选条目，收藏未保存');
+}
+
+function favoriteEntryDetails({ entry }) {
+    const label = (options, value) => options.find(([id]) => id === Number(value))?.[1] ?? '未设置';
+    const keywords = (value) => keysText(value) || '无';
+    const meta = [
+        ['主关键词', keywords(entry.key)], ['次关键词', keywords(entry.keysecondary)],
+        ['状态', entry.disable ? '未开启' : '已开启'],
+        ['触发方式', entry.constant ? '常驻（蓝灯）' : entry.vectorized ? '向量匹配' : '关键词（绿灯）'],
+        ['触发逻辑', entry.selective ? label(LOGIC_OPTIONS, entry.selectiveLogic ?? 0) : '未启用次关键词条件'],
+        ['插入位置', label(POSITION_OPTIONS, entry.position ?? 0)], ['插入顺序', entry.order ?? 0],
+        ['触发概率', entry.useProbability === false ? '未启用概率限制' : `${entry.probability ?? 100}%`],
+        ['扫描深度', entry.scanDepth ?? '跟随全局'], ['注入分组', entry.group || '无'],
+    ];
+    if (Number(entry.position) === 4) meta.push(['@D 深度', entry.depth ?? 4], ['角色', label(ROLE_OPTIONS, entry.role ?? 0)]);
+    return `<dl>${meta.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+        <strong>完整正文</strong><pre>${esc(entry.content || '（无正文）')}</pre>
+        <details><summary>查看所有原始字段</summary><pre>${esc(JSON.stringify(entry, null, 2))}</pre></details>`;
+}
+
+function openFavoriteFolder(folder) {
+    const { name, session, loading } = state.reader;
+    if (!name || loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+    const library = readEntryFavorites();
+    if (!favoriteFolders(library).includes(folder)) return;
+    const folderName = folder || DEFAULT_FAVORITE_FOLDER;
+    const { body, close, onDismiss } = openModal(`
+        <header class="wbv-favorite-modal-head"><h3>收藏 · ${esc(folderName)}</h3>
+            <button type="button" data-favorite-close aria-label="关闭收藏文件夹" autofocus>×</button></header>
+        <p>勾选后复制到「${esc(name)}」；收藏和来源条目都会保留。</p>
+        <div class="wbv-favorite-list" data-favorite-list role="region" aria-label="收藏条目" tabindex="0"></div>
+        <footer class="wbv-favorite-modal-footer">
+            <p data-favorite-status aria-live="polite"></p><button type="button" data-favorite-insert disabled>确认放入当前世界书</button>
+        </footer>`, 'wbv-modal-favorites');
+    const list = body.querySelector('[data-favorite-list]');
+    const status = body.querySelector('[data-favorite-status]');
+    const insert = body.querySelector('[data-favorite-insert]');
+    const closeButton = body.querySelector('[data-favorite-close]');
+    const selected = new Set();
+    let saving = false;
+    let changed = false;
+    const sync = (message) => {
+        status.textContent = message ?? `已选 ${selected.size} 项`;
+        insert.disabled = saving || !selected.size;
+        closeButton.disabled = saving;
+        list.querySelectorAll('input, select, button').forEach((control) => { control.disabled = saving; });
+    };
+    const render = () => {
+        const latest = readEntryFavorites();
+        const items = latest.items.filter((item) => item.folder === folder);
+        for (const id of selected) if (!items.some((item) => item.id === id)) selected.delete(id);
+        list.innerHTML = items.length ? items.map((item) => {
+            const { id, entry } = item;
+            return `<article class="wbv-favorite-item">
+                <label class="wbv-favorite-item-title"><input type="checkbox" data-favorite-check="${esc(id)}" ${selected.has(id) ? 'checked' : ''}>
+                    <strong>${esc(entryTitle(entry))}</strong></label>
+                <p>收藏自：<strong>${esc(item.sourceBook)}</strong>${item.savedAt ? ` · ${esc(new Date(item.savedAt).toLocaleString('zh-CN'))}` : ''}</p>
+                <details><summary>查看关键词、设置和正文</summary>${favoriteEntryDetails(item)}</details>
+                <div class="wbv-favorite-item-tools"><label>移动到 <select data-favorite-move="${esc(id)}" aria-label="移动 ${esc(entryTitle(entry))} 到其他文件夹">
+                    <option value="" selected disabled>选择文件夹</option>${favoriteFolders(latest).filter((target) => target !== folder)
+                        .map((target) => `<option value="f:${esc(target)}">${esc(target || DEFAULT_FAVORITE_FOLDER)}</option>`).join('')}</select></label>
+                    <button type="button" data-favorite-remove="${esc(id)}">取消收藏</button></div>
+            </article>`;
+        }).join('') : '<p class="wbv-favorite-empty">这个文件夹还没有收藏。关闭弹窗后，勾选当前书的条目并点「收藏所选」。</p>';
+        sync();
+    };
+    const dismiss = () => {
+        if (saving) return;
+        close();
+        if (changed && state.reader.session === session) {
+            renderTocGroups();
+            renderTocList();
+            [...refs.tocGroups.querySelectorAll('[data-act="favorite-open"]')]
+                .find((button) => button.dataset.folder === folder)?.focus({ preventScroll: true });
+        }
+    };
+    onDismiss(dismiss);
+    closeButton.addEventListener('click', dismiss);
+    list.addEventListener('change', (event) => {
+        if (saving) return;
+        const check = event.target.dataset.favoriteCheck;
+        if (check !== undefined) {
+            if (event.target.checked) selected.add(check);
+            else selected.delete(check);
+            sync();
+        }
+        const move = event.target.dataset.favoriteMove;
+        if (move === undefined || !event.target.value.startsWith('f:')) return;
+        const target = event.target.value.slice(2);
+        const latest = readEntryFavorites();
+        if (!favoriteFolders(latest).includes(target)) return render();
+        const items = latest.items.map((item) => item.id === move ? { ...item, folder: target } : item);
+        if (!saveEntryFavorites({ ...latest, items })) {
+            event.target.selectedIndex = 0;
+            return sync('移动未保存，请检查本机存储空间');
+        }
+        changed = true;
+        render();
+        sync(`已移动到「${target || DEFAULT_FAVORITE_FOLDER}」`);
+    });
+    list.addEventListener('click', (event) => {
+        const button = event.target.closest('[data-favorite-remove]');
+        if (!button || saving) return;
+        if (!button.hasAttribute('data-confirm-remove')) {
+            button.setAttribute('data-confirm-remove', '');
+            button.textContent = '确认取消收藏';
+            return sync('只移除收藏副本，不会删除世界书条目。');
+        }
+        const latest = readEntryFavorites();
+        const items = latest.items.filter((item) => item.id !== button.dataset.favoriteRemove);
+        if (!saveEntryFavorites({ ...latest, items })) return sync('未能取消收藏，请检查本机存储空间');
+        changed = true;
+        render();
+        sync('已取消收藏');
+    });
+    insert.addEventListener('click', async () => {
+        if (saving || !selected.size || state.reader.session !== session || state.reader.batchMode !== 'favorite'
+            || state.reader.loading || readerChanges.has(name) || otherReaderWrites.has(name)) return;
+        if (typeof adapter.insertFavoriteEntries !== 'function') return sync('当前环境不支持放入收藏');
+        const items = readEntryFavorites().items.filter((item) => item.folder === folder && selected.has(item.id));
+        if (items.length !== selected.size) {
+            render();
+            return sync('收藏列表已变化，请重新勾选');
+        }
+        saving = true;
+        sync('正在保存到世界书…');
+        try {
+            await runBulkReaderTask(async ({ isCurrent, currentAdapter }) => {
+                let data;
+                try {
+                    ({ data } = await currentAdapter.insertFavoriteEntries(name, items));
+                } catch (error) {
+                    console.warn('[WBV] 收藏条目放入失败', error);
+                    if (body.isConnected) sync('未能确认写入成功，请先检查当前书是否已有新条目。');
+                    return;
+                }
+                if (!isCurrent() || !body.isConnected) return;
+                state.reader.data = data;
+                if (state.selected === name) state.selectedData = data;
+                bookTokenMetrics.delete(name);
+                rememberBookMetrics(name, data);
+                saving = false;
+                dismiss();
+                renderReader();
+                renderShelf();
+                renderTop();
+                [...refs.tocGroups.querySelectorAll('[data-act="favorite-open"]')]
+                    .find((button) => button.dataset.folder === folder)?.focus({ preventScroll: true });
+                toast(`已放入 ${items.length} 项到「${name}」，收藏原样保留`);
+            }, '未能确认放入收藏，请检查当前书');
+        } finally {
+            saving = false;
+            if (body.isConnected) sync(status.textContent);
+        }
+    });
+    render();
 }
 
 async function copyReaderEntries() {
@@ -5101,16 +5392,18 @@ function showHeatStats() {
             <h3>使用热度统计</h3>
             <button type="button" data-heat-close aria-label="关闭使用热度统计" autofocus>×</button>
         </header>
-        <div class="wbv-heat-summary">
-            <span data-heat-total></span>
-            <button type="button" class="wbv-heat-order-trigger" data-heat-order aria-haspopup="dialog"
-                aria-controls="wbv-heat-order-dialog" aria-expanded="false">
-                <span class="wbv-heat-order-symbol" aria-hidden="true"></span><span data-heat-order-label>使用最多</span>
-                <span class="wbv-heat-order-chevron" aria-hidden="true"></span>
-            </button>
+        <div class="wbv-heat-scroll" role="region" aria-label="世界书使用排名" tabindex="0">
+            <div class="wbv-heat-summary">
+                <span data-heat-total></span>
+                <button type="button" class="wbv-heat-order-trigger" data-heat-order aria-haspopup="dialog"
+                    aria-controls="wbv-heat-order-dialog" aria-expanded="false">
+                    <span class="wbv-heat-order-symbol" aria-hidden="true"></span><span data-heat-order-label>使用最多</span>
+                    <span class="wbv-heat-order-chevron" aria-hidden="true"></span>
+                </button>
+            </div>
+            <p class="wbv-heat-note" data-heat-note>每给角色发一条消息，已启用的全局书、当前聊天书和该角色绑定的书各记 1 次；同一本书不重复计数。</p>
+            <div data-heat-list></div>
         </div>
-        <p class="wbv-heat-note" data-heat-note>每给角色发一条消息，已启用的全局书、当前聊天书和该角色绑定的书各记 1 次；同一本书不重复计数。</p>
-        <div class="wbv-heat-scroll" role="region" aria-label="世界书使用排名" tabindex="0"></div>
         <dialog id="wbv-heat-order-dialog" class="wbv-modal wbv-heat-order-dialog" aria-labelledby="wbv-heat-order-title">
             <header class="wbv-heat-head">
                 <h3 id="wbv-heat-order-title">榜单排序</h3>
@@ -5134,7 +5427,8 @@ function showHeatStats() {
     const orderDialog = body.querySelector('#wbv-heat-order-dialog');
     const choices = [...orderDialog.querySelectorAll('[data-heat-choice]')];
     const note = body.querySelector('[data-heat-note]');
-    const list = body.querySelector('.wbv-heat-scroll');
+    const scroll = body.querySelector('.wbv-heat-scroll');
+    const list = body.querySelector('[data-heat-list]');
     let sortMode = 'most';
     let ranked = [];
     let books = null;
@@ -5161,6 +5455,7 @@ function showHeatStats() {
         total.innerHTML = `共 <strong>${counts.format(books.length)}</strong> 本世界书`;
         note.textContent = usageNote + (!stopHeatWatch ? ' 当前宿主不支持记录新的聊天使用次数。'
             : stats.unsaved ? ' 本地存储不可用，新增次数暂时只保留在此页面。' : '');
+        scroll.scrollTop = 0;
         ranked = books.map((name) => ({ name, count: heatCount(stats.books[name]) }))
             .filter(({ count }) => least || count > 0)
             .sort((a, b) => (least ? a.count - b.count : b.count - a.count) || compareNames(a.name, b.name));
@@ -5173,7 +5468,6 @@ function showHeatStats() {
         const podium = ranked.slice(0, 3).map((book, index) => renderBook(book, index, true)).join('');
         const rows = ranked.slice(3).map((book, index) => renderBook(book, index + 3, false)).join('');
         list.innerHTML = `<div class="wbv-heat-podium">${podium}</div>${rows}`;
-        list.scrollTop = 0;
     };
     const closeOrder = () => {
         if (!orderDialog.open) return;
@@ -6644,10 +6938,11 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
         return globalThis.jQuery(document.getElementById(id)).triggerHandler('click');
     }
 
-    async function readBook(name) {
+    async function readBook(name, { allowEmpty = false } = {}) {
         if (!worldNames().includes(name)) throw new Error('世界书已不存在');
         worldInfo.worldInfoCache?.delete(name);
         const data = await worldInfo.loadWorldInfo(name);
+        if (allowEmpty && data && typeof data === 'object' && data.entries == null) return { ...data, entries: {} };
         if (!data?.entries || typeof data.entries !== 'object') throw new Error('无法读取世界书条目');
         return data;
     }
@@ -6815,6 +7110,20 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             return copied;
         },
 
+        async insertFavoriteEntries(name, items) {
+            const current = await readBook(name, { allowEmpty: true });
+            if (Array.isArray(current.entries)) throw new Error('无法读取世界书条目');
+            const selected = items.map(({ entry, original }) => ({ before: null, after: { entry, original } }));
+            // 复用原有「新增条目」合并流程：分配全新 UID 和目录索引，保留收藏条目的插入顺序等字段。
+            const { data, added } = applyImportMerge(name, current, selected, worldInfo);
+            const saved = await saveAndVerifyBook(name, data, (book) => added.every((uid) =>
+                sameEntryValue(entryVersionData(book, uid), entryVersionData(data, uid))));
+            // 宿主可能重用此前已删除的 UID；新副本不能继承该 UID 旧有的来源星标。
+            relinkFavoriteOrigins(name, { removeUids: new Set(added) });
+            await cleanUids(name, added);
+            return { data: saved, added };
+        },
+
         async moveEntries(name, target, uids) {
             if (name === target) throw new Error('目标不能是当前世界书');
             const [source, destination] = await Promise.all([readBook(name), readBook(target)]);
@@ -6854,6 +7163,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             }
             await saveAndVerifyBook(name, remaining, (saved) => moved.every(({ sourceUid }) =>
                 !Object.hasOwn(saved.entries || {}, sourceUid)));
+            relinkFavoriteOrigins(name, { removeUids: removed });
             await cleanUids(target, moved.map(({ uid }) => uid));
             return { moved, sourceData: remaining };
         },
@@ -6970,7 +7280,9 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!current.entries[uid]) return null;
             const data = structuredClone(current);
             delete data.entries[uid];
-            return await saveAndVerifyBook(name, data, (book) => !Object.hasOwn(book.entries, uid));
+            const saved = await saveAndVerifyBook(name, data, (book) => !Object.hasOwn(book.entries, uid));
+            relinkFavoriteOrigins(name, { removeUids: new Set([String(uid)]) });
+            return saved;
         },
 
         async createBook() {
@@ -7143,6 +7455,7 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
             if (!accepted) return;
             if (worldNames().includes(name)) throw new Error('世界书删除未完成');
             forgetHeatBook(name);
+            relinkFavoriteOrigins(name);
             await cleanHistory(name);
             if (!silent) toast(`已删除「${name}」`);
         },
