@@ -4,6 +4,9 @@
  */
 
 import { loadTavernHost } from './tavern-host.js';
+import { createCoverLibrary, openCoverEditor } from './cover-editor.js';
+
+let coverLibrary = null;
 
 /* ------------------------------------------------------------------ */
 /* 主题配色                                                            */
@@ -552,6 +555,8 @@ export function onDisable() {
     stopHeatWatch = null;
     heatStatsCache = null;
     releaseShelfInterface();
+    coverLibrary?.close();
+    coverLibrary = null;
     root = null;
     scope = null;
     ui = null;
@@ -620,6 +625,13 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
 
     cacheRefs();
     wireEvents();
+    const library = coverLibrary = createCoverLibrary(adapter.getAccountHandle?.());
+    // 新封面库出错时，原有书架和旧封面仍可使用。
+    void library.load().then(() => {
+        if (coverLibrary !== library || !shelfIsActive()) return;
+        renderShelf();
+        if (state.reader.open) renderReaderHead();
+    }).catch((error) => console.warn('[WBV] 无法加载本地自制封面', error));
     // 刷新后若记住的是原版，从一开始就不挂书架，也不监听原版控件。
     if (state.originalSettings) mountBackToShelfButton();
     else {
@@ -674,7 +686,7 @@ function watchShelf() {
         applyAccent();
         renderShelf();
         if (state.reader.open) renderReaderHead();
-        portal?.querySelectorAll('.wbv-modal-model, .wbv-modal-heat')
+        portal?.querySelectorAll('.wbv-modal-model, .wbv-modal-heat, .wbv-modal-cover')
             .forEach((dialog) => dialog.dispatchEvent(new Event('wbv-theme-changed')));
     }));
 }
@@ -1117,6 +1129,7 @@ function cacheRefs() {
 }
 
 function wireEvents() {
+    wireShelfSwipe(refs.shelfContent);
     refs.shelfContent.addEventListener('pointerdown', startShelfDrag);
     refs.shelfContent.addEventListener('contextmenu', (event) => {
         if (shelfDragEnabled() && event.target.closest('[data-book]')) event.preventDefault();
@@ -1281,9 +1294,9 @@ function ensureSolidBookPaints(color) {
     return prefix;
 }
 
-function bookFaceHtml(model, { className = '', color, cover, tint } = {}) {
+function bookFaceHtml(model, { className = '', color, cover, tint, edited = false, designModel } = {}) {
     // 新款不在用户图片上叠色；原有五款保留原本的自定义封面颜色行为。
-    const coverTint = tint && !model.solid ? `linear-gradient(${tint}66, ${tint}66), ` : '';
+    const coverTint = tint && !model.solid && !edited ? `linear-gradient(${tint}66, ${tint}66), ` : '';
     const image = cover ? `${coverTint}url('${cover}')` : '';
     const shape = bookFrameShape(model);
     const ratio = model.solid ? shape : `${model.width} / ${model.height}`;
@@ -1291,13 +1304,14 @@ function bookFaceHtml(model, { className = '', color, cover, tint } = {}) {
     const solidStyle = model.solid ? `--wbv-solid-inset:${model.solid.inset.map((n) => `${n}%`).join(' ')};--wbv-solid-scale:${model.solid.scale};` : '';
     const style = `--wbv-book-ratio:${ratio};--wbv-book-shape:${shape};${solidStyle}${faceColor ? `--wbv-c:${faceColor};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
     const frame = model.solid ? solidBookFrameHtml(model, faceColor) : '';
-    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}"${model.solid && cover ? ' data-has-cover' : ''} style="${esc(style)}" aria-hidden="true">
+    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}"${model.solid && (cover || edited) ? ' data-has-cover' : ''}${edited ? ' data-edited-cover' : ''}${edited && designModel === model.id ? ' data-cover-fits' : ''} style="${esc(style)}" aria-hidden="true">
         ${frame}<span class="wbv-book-cover">${model.decoration || ''}</span>
     </span>`;
 }
 
 function bookCoverOptions(name, slice) {
-    return { color: coverColor(name, slice), cover: coverOf(name), tint: customCoverColor(name) };
+    return { color: coverColor(name, slice), cover: coverOf(name), tint: customCoverColor(name),
+        edited: Boolean(coverLibrary?.preview(name)), designModel: coverLibrary?.modelOf(name) };
 }
 
 function pruneGroups() {
@@ -1539,8 +1553,29 @@ function refreshBindingStatus({ toggleChatFilter = false, refreshHistory = false
     if (state.reader.open) renderReaderHead();
 }
 
+function legacyCoverOf(name) {
+    return Object.hasOwn(state.covers, name) ? state.covers[name] : '';
+}
+
 function coverOf(name) {
-    return state.covers[name] || '';
+    return coverLibrary?.has(name) ? coverLibrary.preview(name) : legacyCoverOf(name);
+}
+
+function openSelectedCoverEditor() {
+    const name = state.selected, library = coverLibrary, session = shelfSession;
+    if (!name || !library) return;
+    const model = effectiveBookModel(name);
+    const isCurrent = () => session === shelfSession && coverLibrary === library
+        && shelfIsActive() && state.books.some((book) => book.name === name);
+    openCoverEditor({ name, library, isCurrent, modelId: model.id, modelName: model.name, oldCover: legacyCoverOf(name),
+        modal: openModal,
+        frame: (edited) => bookFaceHtml(model, { className: 'wbv-cover-sample', color: coverColor(name, state.lastSlice), edited }),
+        apply() {
+            renderShelf();
+            if (state.reader.open) renderReaderHead();
+            toast('已保存本书的封面设计');
+        },
+    });
 }
 
 function groupsOfBook(name) {
@@ -1943,6 +1978,44 @@ function shelfPageCount(list = currentList()) {
     return Math.max(1, Math.ceil(list.length / pageSize()));
 }
 
+function wireShelfSwipe(content) {
+    let swipe = null;
+    const enabled = () => refs.shelfContent === content && shelfIsActive()
+        && state.mode === 'shelf' && !state.sorting && !state.reader.open && !dismissPanelDialog;
+    content.addEventListener('pointerdown', (event) => {
+        if (event.pointerType !== 'touch' || !enabled() || !event.target.closest('.wbv-shelf-board')) return;
+        if (!event.isPrimary) { swipe = null; return; }
+        const row = event.target.closest('.wbv-shelf-row');
+        swipe = { id: event.pointerId, page: state.page, x: event.clientX, y: event.clientY,
+            row, scroll: row?.scrollLeft || 0, intent: '' };
+    });
+    content.addEventListener('pointermove', (event) => {
+        if (swipe?.id !== event.pointerId) return;
+        if (!enabled() || swipe.page !== state.page) { swipe = null; return; }
+        const dx = event.clientX - swipe.x, dy = event.clientY - swipe.y;
+        if (!swipe.intent) {
+            if (Math.abs(dy) >= 12 && Math.abs(dy) >= Math.abs(dx)) { swipe = null; return; }
+            if (Math.abs(dx) < 12 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+            const remaining = swipe.row ? swipe.row.scrollWidth - swipe.row.clientWidth - swipe.scroll : 0;
+            // 极窄屏若当层没显示全，先保留层内横移；在书架底板仍可直接翻层。
+            swipe.intent = (dx < 0 ? remaining : swipe.scroll) > 2 ? 'scroll' : 'page';
+            content.setPointerCapture(event.pointerId);
+        }
+        if (swipe.intent === 'scroll') swipe.row.scrollLeft = swipe.scroll - dx;
+    });
+    content.addEventListener('pointerup', (event) => {
+        if (swipe?.id !== event.pointerId) return;
+        const { page, x, y, intent } = swipe;
+        swipe = null;
+        const dx = event.clientX - x, dy = event.clientY - y;
+        if (intent !== 'page' || !enabled() || page !== state.page || Math.abs(dx) < 44 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+        const direction = dx < 0 ? 1 : -1;
+        const next = page + direction;
+        if (next >= 0 && next < shelfPageCount()) setShelfPage(next, direction);
+    });
+    content.addEventListener('pointercancel', (event) => { if (swipe?.id === event.pointerId) swipe = null; });
+}
+
 function setShelfPage(page, dragDirection = 0) {
     if (!dragDirection) finishShelfDrag();
     state.page = clamp(page, 0, shelfPageCount() - 1);
@@ -2124,10 +2197,16 @@ async function refreshBooks({ loadSelected = false } = {}) {
     ensureColors();
 
     const rename = state.pendingRename;
-    if (rename && !books.some((book) => book.name === rename.from) && books.some((book) => book.name === rename.to)) {
+    if (rename && !currentNames.has(rename.from) && currentNames.has(rename.to)) {
+        state.pendingRename = null;
         renameVisuals(rename.from, rename.to);
         if (state.selected === rename.from) state.selected = rename.to;
-        state.pendingRename = null;
+        try { await coverLibrary?.rename(rename.from, rename.to); }
+        catch (error) {
+            console.warn('[WBV] 重命名时未能移动本地封面设计', error);
+            if (session === shelfSession) toast('书名已更新，但封面设计未能同步改名');
+        }
+        if (session !== shelfSession) return;
     }
 
     const byName = new Map(books.map((book) => [book.name, book]));
@@ -2519,6 +2598,7 @@ function detailHtml(slice) {
                 ${cover ? '<button class="wbv-btn" type="button" data-act="remove-cover">移除封面</button>' : ''}
                 <button class="wbv-btn ${ownModel ? 'is-on' : ''}" type="button" data-act="independent-book-model"
                     aria-haspopup="dialog" title="${ownModel ? `当前：${esc(ownModel.name)}` : '当前跟随全局书模'}">独立书模</button>
+                <button class="wbv-btn" type="button" data-act="cover-editor" aria-haspopup="dialog">封面编辑</button>
                 <button class="wbv-btn primary" type="button" data-act="read">进入阅读</button>
             </div>
             <div class="wbv-detail-actions">
@@ -4043,20 +4123,37 @@ async function handleAction(action, el) {
             await editBookColor(name, el);
             return;
         }
+        case 'cover-editor':
+            openSelectedCoverEditor();
+            return;
         case 'cover':
             if (!state.selected) return;
             refs.coverFile?.click();
             return;
-        case 'remove-cover':
-            if (!state.selected) return;
-            delete state.covers[state.selected];
-            if (state.colors[state.selected]) state.colors[state.selected].locked = false;
-            writeJson(KEYS.covers, state.covers);
+        case 'remove-cover': {
+            const name = state.selected;
+            if (!name) return;
+            if (coverLibrary?.has(name)) {
+                const accepted = await confirmDialog({ title: '移除本书封面',
+                    text: '这会清除本书的封面设计和旧封面，不会删除素材库里的图片或字体。', confirm: '移除', danger: true });
+                if (!accepted || !shelfIsActive() || !state.books.some((book) => book.name === name)) return;
+                // 空设计会隐藏旧封面，即使浏览器阻止同步清理旧存储，也不会让旧图重新出现。
+                await coverLibrary.save(name, { background: null, layers: [] }, null);
+            }
+            if (Object.hasOwn(state.covers, name)) {
+                const covers = { __proto__: null, ...state.covers };
+                delete covers[name];
+                if (writeJson(KEYS.covers, covers)) state.covers = covers;
+                else if (!coverLibrary?.has(name)) { toast('未能移除封面，请检查浏览器存储'); return; }
+            }
+            if (state.colors[name]) state.colors[name].locked = false;
             writeJson(KEYS.colors, state.colors);
+            if (!shelfIsActive()) return;
             renderShelf();
             if (state.reader.open) renderReaderHead();
             toast('封面已移除');
             return;
+        }
         case 'follow-theme':
         case 'unlock': {
             if (!state.selected) return;
@@ -5198,20 +5295,36 @@ function handleCoverFile(file) {
     reader.onload = () => {
         const url = String(reader.result || '');
         if (!url || root !== mountedRoot) return;
-        openCropper(url, model).then((result) => {
-            if (!result || root !== mountedRoot || !state.books.some((book) => book.name === name)) return;
-            state.covers[name] = result.dataUrl;
+        const library = coverLibrary;
+        const session = shelfSession;
+        const current = () => root === mountedRoot && session === shelfSession && shelfIsActive()
+            && state.books.some((book) => book.name === name);
+        openCropper(url, model).then(async (result) => {
+            if (!result || !current()) return;
+            const edited = library?.has(name);
+            if (library?.preview(name)) {
+                const accepted = await confirmDialog({ title: '替换本书封面',
+                    text: '这会用单张图片替换本书的可编辑封面设计。素材库中的图片与字体会保留。', confirm: '替换', danger: true });
+                if (!accepted || !current()) return;
+            }
+            const covers = { __proto__: null, ...state.covers, [name]: result.dataUrl };
+            if (!writeJson(KEYS.covers, covers)) { toast('封面未保存，请检查浏览器存储后重试'); return; }
+            state.covers = covers;
+            if (edited) await library.remove(name);
+            if (!current()) return;
             if (!state.spines[name]) {
                 state.spines[name] = result.color;
                 writeJson(KEYS.spines, state.spines);
             }
             if (!state.colors[name]) state.colors[name] = { i: 0, locked: false };
             state.colors[name].locked = true;
-            writeJson(KEYS.covers, state.covers);
             writeJson(KEYS.colors, state.colors);
             renderShelf();
             if (state.reader.open) renderReaderHead();
             toast('封面已保存，侧封颜色已锁定');
+        }).catch((error) => {
+            console.warn('[WBV] 替换封面未完成', error);
+            if (current()) toast('封面替换未完成，现有设计仍保留');
         });
     };
     reader.readAsDataURL(file);
