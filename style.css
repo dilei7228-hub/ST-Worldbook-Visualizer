@@ -3801,3 +3801,101 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 .wbv-import-modal .wbv-import-controls button { padding: 5px 7px; border: 1px solid var(--wbv-h2); border-radius: 8px; }
 .wbv-import-modal .wbv-modal-actions { flex-wrap: wrap; }
 .wbv-import-modal .wbv-modal-actions button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 手指横滑由书架处理；纵向滚动、浏览器双指缩放和排序模式保持不变。 */
+#wbv-root:not(.wbv-sorting) .wbv-shelf-board,
+#wbv-root:not(.wbv-sorting) .wbv-shelf-row { touch-action: pan-y pinch-zoom; }
+
+/* 本书换用不同书模后，按原比例显示已存封面，避免裁掉文字与素材。 */
+.wbv-book-front[data-cover-fits] .wbv-book-cover { background-size: 100% 100%; }
+
+/* 封面编辑沿用现有弹窗与主题变量，不另设一套配色。 */
+#wbv-portal > .wbv-modal-cover { width: min(calc(100% - 24px), 750px); padding: 0; }
+#wbv-portal > .wbv-modal-cover[open] { display: grid; }
+.wbv-modal-cover .wbv-cover-head,
+.wbv-modal-cover .wbv-cover-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 18px;
+}
+.wbv-modal-cover .wbv-cover-head { border-bottom: 1px solid var(--wbv-h2); }
+.wbv-modal-cover .wbv-cover-head h3 { margin: 0; font-size: 19px; }
+.wbv-modal-cover .wbv-cover-head p { margin: 3px 0 0; overflow-wrap: anywhere; }
+.wbv-cover-workspace { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
+.wbv-modal-cover .wbv-cover-stage {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 7px;
+    min-height: 340px;
+    padding: 18px 12px;
+    background: radial-gradient(ellipse at center, var(--wbv-h2), transparent 75%), var(--wbv-s2);
+    text-align: center;
+}
+.wbv-modal-cover .wbv-cover-frame { width: min(100%, clamp(102px, 23dvh, 200px)); margin-bottom: 5px; }
+.wbv-modal-cover .wbv-cover-sample { width: 100%; filter: drop-shadow(1px 6px 8px var(--wbv-sh2)); }
+.wbv-modal-cover .wbv-cover-stage p { margin: 0; }
+.wbv-modal-cover .wbv-cover-stage-note, .wbv-modal-cover .wbv-cover-footer > span { font-size: 11px; color: var(--wbv-ink-2); }
+.wbv-cover-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    touch-action: none;
+    cursor: grab;
+    z-index: 0;
+}
+.wbv-cover-canvas:active { cursor: grabbing; }
+.wbv-cover-canvas:focus-visible { outline: 2px solid var(--wbv-accent); outline-offset: -3px; }
+.wbv-cover-sample .wbv-book-cover > :is(.wbv-book-model, .wbv-book-decoration),
+.wbv-cover-sample .wbv-book-cover::before, .wbv-cover-sample .wbv-book-cover::after { z-index: 1; pointer-events: none; }
+.wbv-cover-inspector { min-width: 0; padding: 14px; border-left: 1px solid var(--wbv-h2); }
+.wbv-cover-tabs, .wbv-cover-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wbv-cover-tabs { gap: 4px; flex-wrap: nowrap; margin-bottom: 12px; }
+.wbv-cover-tabs > button { flex: 1; }
+.wbv-modal-cover button, .wbv-modal-cover select, .wbv-modal-cover textarea, .wbv-modal-cover input[type='color'] {
+    min-width: 0;
+    max-width: 100%;
+    border: 1px solid var(--wbv-h2);
+    border-radius: 9px;
+    background: var(--wbv-h1);
+    color: var(--wbv-ink);
+    padding: 6px 9px;
+    font: inherit;
+    min-height: 33px;
+    margin: 0;
+}
+.wbv-modal-cover textarea::placeholder { color: var(--wbv-ink-3); }
+.wbv-modal-cover select option { background: var(--wbv-tint); color: var(--wbv-ink); }
+.wbv-modal-cover button:hover:not(:disabled) { background: var(--wbv-h2); }
+.wbv-modal-cover button:disabled { opacity: .55; cursor: default; }
+.wbv-modal-cover button[aria-pressed='true'], .wbv-modal-cover button.primary { background: var(--wbv-a2); border-color: var(--wbv-a3); }
+.wbv-cover-head [data-cover='close'] { width: 34px; flex: 0 0 auto; padding: 0; font-size: 20px; }
+.wbv-modal-cover .wbv-cover-inspector p { margin: 7px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.wbv-cover-assets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; overflow: auto; max-height: 145px; margin-top: 8px; }
+.wbv-cover-assets button { display: grid; align-content: start; gap: 4px; padding: 4px; font-size: 11px; }
+.wbv-cover-assets img { width: 100%; height: 42px; object-fit: contain; border-radius: 4px; background: var(--wbv-s2); }
+.wbv-cover-assets button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.wbv-cover-properties, .wbv-cover-layers { display: grid; gap: 7px; margin-top: 10px; padding-top: 9px; border-top: 1px solid var(--wbv-h2); }
+.wbv-cover-properties label, .wbv-cover-layers label { display: grid; min-width: 0; gap: 4px; font-size: 12px; }
+.wbv-cover-properties textarea { width: 100%; resize: vertical; }
+.wbv-cover-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 7px; }
+.wbv-cover-properties input[type='color'] { width: 100%; height: 34px; padding: 3px; }
+.wbv-cover-size input { width: 100%; margin: 0; accent-color: var(--wbv-accent); }
+.wbv-modal-cover [hidden] { display: none !important; }
+.wbv-cover-status { padding: 4px 18px 7px; font-size: 12px; color: var(--wbv-ink-2); overflow-wrap: anywhere; }
+.wbv-cover-status:empty { display: none; }
+.wbv-cover-status.is-error { color: var(--wbv-ink); border-top: 1px solid var(--wbv-a3); }
+.wbv-modal-cover .wbv-cover-footer { border-top: 1px solid var(--wbv-h2); background: var(--wbv-s2); flex-wrap: wrap; }
+.wbv-modal-cover .wbv-cover-footer .wbv-cover-toolbar { margin-left: auto; }
+@media (max-width: 540px) {
+    .wbv-cover-workspace { grid-template-columns: minmax(0, 1fr); }
+    .wbv-modal-cover .wbv-cover-stage { min-height: 0; padding: 13px 10px; }
+    .wbv-modal-cover .wbv-cover-frame { width: clamp(84px, 16dvh, 126px); }
+    .wbv-cover-inspector { border-left: 0; border-top: 1px solid var(--wbv-h2); }
+    .wbv-modal-cover :is(.wbv-cover-head, .wbv-cover-footer) { padding-inline: 12px; }
+    .wbv-modal-cover button:not([data-cover='close']) { min-height: 36px; }
+}
