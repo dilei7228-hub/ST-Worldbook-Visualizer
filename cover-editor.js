@@ -146,7 +146,24 @@ const PRESETS = {
 };
 const MAX_LAYERS = 24;
 const WIDTH = 640;
+const EXPORT_SCALE = 2;
 const within = (value, low, high) => Math.min(high, Math.max(low, value));
+const angleOf = (layer) => Number.isFinite(layer.rotation) ? within(layer.rotation, -180, 180) : 0;
+const roundFine = (value) => Math.round(value * 10) / 10;
+
+function downloadCover(blob, name) {
+    const basename = [...name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-').trim()].slice(0, 80).join('') || '世界书';
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${basename}-封面.png`;
+    document.body.append(link);
+    try { link.click(); } finally {
+        link.remove();
+        // 留出时间让浏览器读取下载内容，尤其是移动端。
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    }
+}
 const makeId = () => globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
 function canvasBlob(canvas, type = 'image/png', quality) {
@@ -195,7 +212,7 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
             <div class="wbv-cover-stage">
                 <div class="wbv-cover-frame" data-cover="frame"></div>
                 <p data-cover="model"></p>
-                <p class="wbv-cover-stage-note">拖动内容移动；选中图片后拖右下角缩放。</p>
+                <p class="wbv-cover-stage-note">拖动图层移动，拖图片角上的方块缩放。画布聚焦时，方向键移动 1 px，Shift＋方向键移动 10 px。</p>
             </div>
             <div class="wbv-cover-inspector" data-cover="inspector" inert>
                 <nav class="wbv-cover-tabs" aria-label="封面编辑工具">
@@ -230,10 +247,21 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
                             <label>字体<select data-cover="font"></select></label>
                             <label>文字颜色<input type="color" data-cover="color" value="#ffffff"></label>
                         </div>
+                        <label>字形<select data-cover="font-style">
+                            <option value="preset">跟随字体预设</option>
+                            <option value="normal">常规</option>
+                            <option value="italic">斜体</option>
+                        </select></label>
                     </div>
                     <label class="wbv-cover-size"><span data-cover="size-label">大小</span>
-                        <input type="range" data-cover="size" aria-label="选中内容的大小">
+                        <input type="range" data-cover="size" step="0.1" aria-label="选中内容的大小">
                     </label>
+                    <div class="wbv-cover-position">
+                        <label>中心 X（px）<input type="number" inputmode="decimal" data-cover="x" step="0.1"></label>
+                        <label>中心 Y（px）<input type="number" inputmode="decimal" data-cover="y" step="0.1"></label>
+                        <label>旋转（°）<input type="number" inputmode="decimal" data-cover="rotation" min="-180" max="180" step="0.1" aria-label="旋转角度（度）"></label>
+                    </div>
+                    <input type="range" data-cover="rotation-range" min="-180" max="180" step="0.1" aria-label="旋转角度滑块">
                     <button type="button" data-cover="remove-layer">移除选中内容</button>
                 </div>
                 <div class="wbv-cover-layers" aria-label="已添加的内容">
@@ -246,6 +274,7 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
             <span>只应用到本书 · 图片和字体不上传</span>
             <div class="wbv-cover-toolbar">
                 <button type="button" data-cover="cancel">取消</button>
+                <button type="button" data-cover="export" title="下载当前封面草稿，不保存或应用" disabled>导出 PNG</button>
                 <button type="button" data-cover="apply" class="primary" disabled>保存并应用</button>
             </div>
         </footer>
@@ -280,6 +309,7 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
         working = busy;
         get('inspector').inert = busy || !ready;
         get('apply').disabled = busy || !ready;
+        get('export').disabled = busy || !ready;
         body.toggleAttribute('aria-busy', busy);
     }
     const dismiss = () => {
@@ -310,6 +340,8 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
         const ratio = (parseFloat(style.width) / parseFloat(style.height)) || .7;
         canvas.width = WIDTH;
         canvas.height = Math.round(WIDTH / within(ratio, .3, 2));
+        get('x').max = String(canvas.width);
+        get('y').max = String(canvas.height);
         face.append(canvas);
         redraw();
     }
@@ -368,13 +400,27 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
         const size = get('size');
         size.min = text ? '12' : '6';
         size.max = text ? '135' : '96';
-        size.value = String(layer.size);
-        get('size-label').textContent = text ? `字号 · ${Math.round(layer.size)}` : `大小 · ${Math.round(layer.size)}%`;
+        updateSize(layer);
         if (text) {
             if (get('text').value !== layer.text) get('text').value = layer.text;
             get('font').value = layer.font;
             get('color').value = layer.color;
+            get('font-style').value = layer.fontStyle === 'italic' || layer.fontStyle === 'normal' ? layer.fontStyle : 'preset';
         }
+    }
+
+    function updateSize(layer) {
+        const size = roundFine(layer.size);
+        get('size').value = String(size);
+        get('size-label').textContent = layer.kind === 'text' ? `字号 · ${size}` : `大小 · ${size}%`;
+    }
+
+    function updatePosition() {
+        const layer = activeLayer();
+        if (!layer) return;
+        get('x').value = String(roundFine(layer.x * canvas.width));
+        get('y').value = String(roundFine(layer.y * canvas.height));
+        get('rotation').value = get('rotation-range').value = String(roundFine(angleOf(layer)));
     }
 
     function selectLayer(id) {
@@ -399,94 +445,159 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
     }
 
     function textLayout(context, layer, maxW, maxH) {
-        const [,, weight, style] = PRESETS[layer.font] || ['', '', 400, 'normal'];
+        const [,, weight, presetStyle] = PRESETS[layer.font] || ['', '', 400, 'normal'];
+        const style = layer.fontStyle === 'italic' || layer.fontStyle === 'normal' ? layer.fontStyle : presetStyle;
         const family = PRESETS[layer.font]?.[1] ?? `"wbv-cover-${layer.font}", sans-serif`;
         const lines = layer.text.replace(/\r/g, '').split('\n').slice(0, 6);
         const measured = (size) => {
-            context.font = `${style} ${weight} ${size}px ${family}`;
+            const font = `${style} ${weight} ${size}px ${family}`;
+            context.font = font;
             const ink = lines.map((line) => context.measureText(line));
             const left = Math.max(0, ...ink.map((m) => m.actualBoundingBoxLeft || 0));
             const right = Math.max(3, ...ink.map((m) => Math.max(m.width, m.actualBoundingBoxRight || 0)));
             const ascent = Math.max(size * .84, ...ink.map((m) => m.actualBoundingBoxAscent || 0));
             const descent = Math.max(size * .25, ...ink.map((m) => m.actualBoundingBoxDescent || 0));
             const leading = Math.max(size * 1.17, ascent + descent + size * .07);
-            return { w: left + right + 4, h: ascent + descent + (lines.length - 1) * leading + 4, left, ascent, leading, lines };
+            return { w: left + right + 4, h: ascent + descent + (lines.length - 1) * leading + 4, left, ascent, leading, lines, font };
         };
         const natural = measured(layer.size);
         const fit = Math.min(1, (maxW - 5) / natural.w, (maxH - 5) / natural.h);
         return fit < 1 ? measured(layer.size * fit) : natural;
     }
 
-    function redraw(editing = true) {
-        if (!ctx) return;
+    function editableArea() {
         const { width: w, height: h } = canvas;
         const pad = Math.min(w, h) * .035;
-        const leftPad = modelId === 'cloth' ? Math.max(pad, w * .13) : pad;
-        ctx.clearRect(0, 0, w, h);
+        const left = modelId === 'cloth' ? Math.max(pad, w * .13) : pad;
+        return { left, top: pad, width: w - left - pad, height: h - 2 * pad };
+    }
+
+    function layoutLayers() {
+        const { width: w, height: h } = canvas;
+        const area = editableArea();
+        const boxes = [];
+        ctx.save();
+        ctx.textBaseline = 'alphabetic';
+        ctx.textAlign = 'left';
+        for (const layer of draft.layers) {
+            const image = layer.kind === 'image' ? images.get(layer.asset) : null;
+            if (layer.kind === 'image' && !image) continue;
+            const text = !image && textLayout(ctx, layer, area.width, area.height);
+            const aspect = image ? image.naturalWidth / image.naturalHeight : 1;
+            const angle = angleOf(layer) * Math.PI / 180;
+            const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+            let width = text ? text.w : w * layer.size / 100;
+            let height = text ? text.h : width / aspect;
+            const fit = Math.min(1, area.width / (width * cos + height * sin), area.height / (width * sin + height * cos));
+            width *= fit;
+            height *= fit;
+            const halfW = Math.min(area.width, width * cos + height * sin) / 2;
+            const halfH = Math.min(area.height, width * sin + height * cos) / 2;
+            const centerX = within(layer.x * w, area.left + halfW, area.left + area.width - halfW);
+            const centerY = within(layer.y * h, area.top + halfH, area.top + area.height - halfH);
+            // 写回实际中心，坐标输入、拖动和重新打开时使用同一位置。
+            layer.x = centerX / w;
+            layer.y = centerY / h;
+            boxes.push({ layer, image, text, width, height, centerX, centerY, angle, fit });
+        }
+        ctx.restore();
+        return boxes;
+    }
+
+    function paintArt(context, boxes) {
+        const { width: w, height: h } = canvas;
         const background = images.get(draft.background?.id);
         if (background) {
             const scale = Math.max(w / background.naturalWidth, h / background.naturalHeight);
             const bw = background.naturalWidth * scale, bh = background.naturalHeight * scale;
-            ctx.drawImage(background, (w - bw) / 2, (h - bh) / 2, bw, bh);
+            context.drawImage(background, (w - bw) / 2, (h - bh) / 2, bw, bh);
         }
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(leftPad, pad, w - leftPad - pad, h - 2 * pad);
-        ctx.clip();
-        hits = [];
-        for (const layer of draft.layers) {
-            const maxW = w - leftPad - pad, maxH = h - 2 * pad;
-            const image = layer.kind === 'image' ? images.get(layer.asset) : null;
-            if (layer.kind === 'image' && !image) continue;
-            ctx.textBaseline = 'alphabetic';
-            ctx.textAlign = 'left';
-            const text = !image && textLayout(ctx, layer, maxW, maxH);
-            const aspect = image ? image.naturalWidth / image.naturalHeight : 1;
-            const width = text ? text.w : Math.min(w * layer.size / 100, maxW, maxH * aspect);
-            const height = text ? text.h : width / aspect;
-            const x = within(layer.x * w - width / 2, leftPad, w - pad - width);
-            const y = within(layer.y * h - height / 2, pad, h - pad - height);
-            // 把实际位置写回：拉到边缘时立刻停住，不把坐标留在书模外。
-            layer.x = (x + width / 2) / w;
-            layer.y = (y + height / 2) / h;
-            hits.push({ layer, x, y, width, height });
-            if (image) ctx.drawImage(image, x, y, width, height);
+        const area = editableArea();
+        context.save();
+        context.beginPath();
+        context.rect(area.left, area.top, area.width, area.height);
+        context.clip();
+        context.textBaseline = 'alphabetic';
+        context.textAlign = 'left';
+        for (const box of boxes) {
+            const { layer, image, text, width, height, centerX, centerY, angle, fit } = box;
+            context.save();
+            context.translate(centerX, centerY);
+            context.rotate(angle);
+            if (image) context.drawImage(image, -width / 2, -height / 2, width, height);
             else {
-                ctx.fillStyle = layer.color;
-                text.lines.forEach((line, i) => ctx.fillText(line, x + text.left + 2, y + text.ascent + 2 + i * text.leading));
+                context.scale(fit, fit);
+                context.font = text.font;
+                context.fillStyle = layer.color;
+                text.lines.forEach((line, i) => context.fillText(line,
+                    -text.w / 2 + text.left + 2, -text.h / 2 + text.ascent + 2 + i * text.leading));
             }
+            context.restore();
         }
-        ctx.restore();
-        if (!editing) return;
+        context.restore();
+    }
+
+    function redraw() {
+        if (!ctx) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        hits = layoutLayers();
+        paintArt(ctx, hits);
+        const area = editableArea();
         ctx.save();
         ctx.strokeStyle = 'rgba(0,0,0,.52)';
         ctx.lineWidth = 4;
-        ctx.strokeRect(leftPad, pad, w - leftPad - pad, h - 2 * pad);
+        ctx.strokeRect(area.left, area.top, area.width, area.height);
         ctx.strokeStyle = 'rgba(255,255,255,.64)';
         ctx.lineWidth = 2;
         ctx.setLineDash([9, 7]);
-        ctx.strokeRect(leftPad, pad, w - leftPad - pad, h - 2 * pad);
+        ctx.strokeRect(area.left, area.top, area.width, area.height);
         const hit = hits.find(({ layer }) => layer.id === selected);
         if (hit) {
+            const x = -hit.width / 2, y = -hit.height / 2;
+            ctx.translate(hit.centerX, hit.centerY);
+            ctx.rotate(hit.angle);
             ctx.setLineDash([]);
             ctx.lineWidth = 5;
             ctx.strokeStyle = '#151515';
-            ctx.strokeRect(hit.x, hit.y, hit.width, hit.height);
+            ctx.strokeRect(x, y, hit.width, hit.height);
             ctx.lineWidth = 2;
             ctx.strokeStyle = '#ffffff';
-            ctx.strokeRect(hit.x, hit.y, hit.width, hit.height);
-            if (hit.layer.kind === 'image') {
-                const size = handleRadius();
+            ctx.strokeRect(x, y, hit.width, hit.height);
+            if (hit.image) {
+                const size = handleSize(hit);
                 ctx.fillStyle = '#151515';
-                ctx.fillRect(hit.x + hit.width - size, hit.y + hit.height - size, size, size);
-                ctx.strokeRect(hit.x + hit.width - size, hit.y + hit.height - size, size, size);
+                ctx.fillRect(hit.width / 2 - size, hit.height / 2 - size, size, size);
+                ctx.strokeRect(hit.width / 2 - size, hit.height / 2 - size, size, size);
             }
         }
         ctx.restore();
+        updatePosition();
     }
 
-    function handleRadius() {
-        return within(9 * canvas.width / (canvas.clientWidth || WIDTH), 14, 58);
+    function handleSize(box) {
+        return Math.min(box.width, box.height, within(9 * canvas.width / (canvas.clientWidth || WIDTH), 14, 58));
+    }
+
+    function rotatePoint(x, y, angle) {
+        const cos = Math.cos(angle), sin = Math.sin(angle);
+        return { x: x * cos - y * sin, y: x * sin + y * cos };
+    }
+
+    function renderCoverBlob(scale = 1, includeFaceColor = false) {
+        const output = document.createElement('canvas');
+        const { width: w, height: h } = canvas;
+        output.width = w * scale;
+        output.height = h * scale;
+        const context = output.getContext('2d');
+        if (!context || !canvas.parentElement || !w || !h) throw new Error('无法创建封面导出画布。');
+        context.scale(scale, scale);
+        if (includeFaceColor) {
+            context.fillStyle = getComputedStyle(canvas.parentElement).backgroundColor;
+            context.fillRect(0, 0, w, h);
+        }
+        // 单独渲染，不擦掉预览上的参考线，也不写入已经保存的封面。
+        paintArt(context, hits);
+        return canvasBlob(output);
     }
 
     function roomForLayer() {
@@ -500,8 +611,8 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
         lock(true);
         status(message);
         try {
-            await action();
-            if (current()) status();
+            const result = await action();
+            if (current()) status(result);
         } catch (error) {
             console.warn('[WBV] 封面编辑操作失败', error);
             if (current()) status(error.name === 'QuotaExceededError' ? '浏览器储存空间不足，未能保存。'
@@ -614,8 +725,42 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
     for (const prop of ['size', 'color']) get(prop).addEventListener('input', (event) => {
         const layer = activeLayer();
         if (!layer) return;
-        layer[prop] = prop === 'size' ? Number(event.target.value) : event.target.value;
-        get('size-label').textContent = layer.kind === 'text' ? `字号 · ${Math.round(layer.size)}` : `大小 · ${Math.round(layer.size)}%`;
+        layer[prop] = prop === 'size' ? event.target.valueAsNumber : event.target.value;
+        if (prop === 'size') updateSize(layer);
+        redraw();
+    });
+    get('font-style').addEventListener('change', (event) => {
+        const layer = activeLayer();
+        if (layer?.kind !== 'text') return;
+        const style = event.target.value;
+        if (style === 'normal' || style === 'italic') layer.fontStyle = style;
+        else delete layer.fontStyle;
+        redraw();
+    });
+    for (const prop of ['x', 'y', 'rotation']) {
+        const input = get(prop);
+        input.addEventListener('change', () => {
+            const layer = activeLayer(), value = input.valueAsNumber;
+            if (!layer) return;
+            if (Number.isFinite(value)) {
+                if (prop === 'rotation') layer.rotation = within(roundFine(value), -180, 180);
+                else {
+                    const extent = prop === 'x' ? canvas.width : canvas.height;
+                    layer[prop] = within(roundFine(value), 0, extent) / extent;
+                }
+            }
+            redraw();
+        });
+        input.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            input.blur();
+        });
+    }
+    get('rotation-range').addEventListener('input', (event) => {
+        const layer = activeLayer();
+        if (!layer) return;
+        layer.rotation = event.target.valueAsNumber;
         redraw();
     });
     get('layers').addEventListener('change', (event) => selectLayer(event.target.value));
@@ -634,31 +779,36 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
     canvas.addEventListener('pointerdown', (event) => {
         if (!ready || working || drag || !event.isPrimary || event.button !== 0) return;
         const { x, y } = point(event);
-        const picked = hits.find(({ layer }) => layer.id === selected && layer.kind === 'image');
-        const radius = handleRadius();
-        const resize = picked && Math.abs(x - (picked.x + picked.width - radius / 2)) <= radius * .62
-            && Math.abs(y - (picked.y + picked.height - radius / 2)) <= radius * .62;
-        const hit = resize ? picked : [...hits].reverse().find((box) => x >= box.x - 7 && x <= box.x + box.width + 7
-            && y >= box.y - 7 && y <= box.y + box.height + 7);
+        const local = (box) => rotatePoint(x - box.centerX, y - box.centerY, -box.angle);
+        const picked = hits.find(({ layer, image }) => layer.id === selected && image);
+        const resize = picked && (() => {
+            const p = local(picked), size = handleSize(picked);
+            return Math.abs(p.x - (picked.width - size) / 2) <= size * .65
+                && Math.abs(p.y - (picked.height - size) / 2) <= size * .65;
+        })();
+        const hit = resize ? picked : [...hits].reverse().find((box) => {
+            const p = local(box);
+            return Math.abs(p.x) <= box.width / 2 + 7 && Math.abs(p.y) <= box.height / 2 + 7;
+        });
         selectLayer(hit?.layer.id ?? '');
         if (!hit) return;
         canvas.focus({ preventScroll: true });
         canvas.setPointerCapture(event.pointerId);
         drag = { id: event.pointerId, layer: hit.layer, x, y, centerX: hit.layer.x, centerY: hit.layer.y,
-            resize, width: hit.width, height: hit.height };
+            resize, width: hit.width, height: hit.height, angle: hit.angle };
     });
     canvas.addEventListener('pointermove', (event) => {
         if (working || drag?.id !== event.pointerId) return;
         const { x, y } = point(event);
         if (drag.resize) {
-            const pad = Math.min(canvas.width, canvas.height) * .035;
-            const left = modelId === 'cloth' ? Math.max(pad, canvas.width * .13) : pad;
-            const aspect = drag.width / drag.height;
-            const delta = ((x - drag.x) + (y - drag.y) / aspect) / (1 + 1 / (aspect * aspect));
-            const maxWidth = Math.min(canvas.width - left - pad, (canvas.height - 2 * pad) * aspect);
-            drag.layer.size = within((drag.width + delta) / canvas.width * 100, 6, maxWidth / canvas.width * 100);
-            get('size').value = String(Math.round(drag.layer.size));
-            get('size-label').textContent = `大小 · ${Math.round(drag.layer.size)}%`;
+            const { x: dx, y: dy } = rotatePoint(x - drag.x, y - drag.y, -drag.angle);
+            const slope = drag.height / drag.width;
+            const area = editableArea();
+            const cos = Math.abs(Math.cos(drag.angle)), sin = Math.abs(Math.sin(drag.angle));
+            const maxWidth = Math.min(area.width / (cos + slope * sin), area.height / (sin + slope * cos));
+            const delta = 2 * (dx + dy * slope) / (1 + slope * slope);
+            drag.layer.size = within((drag.width + delta) / canvas.width * 100, 6, Math.max(6, Math.min(96, maxWidth / canvas.width * 100)));
+            updateSize(drag.layer);
         } else {
             drag.layer.x = drag.centerX + (x - drag.x) / canvas.width;
             drag.layer.y = drag.centerY + (y - drag.y) / canvas.height;
@@ -676,23 +826,27 @@ export function openCoverEditor({ name, modelId, modelName, oldCover, library, m
         if (!direction) return;
         event.preventDefault();
         event.stopPropagation();
-        const step = event.shiftKey ? .035 : .009;
-        layer.x += direction[0] * step;
-        layer.y += direction[1] * step;
+        const step = event.shiftKey ? 10 : 1;
+        layer.x += direction[0] * step / canvas.width;
+        layer.y += direction[1] * step / canvas.height;
         redraw();
+    });
+
+    get('export').addEventListener('click', () => {
+        void task(async () => {
+            const blob = await renderCoverBlob(EXPORT_SCALE, true);
+            if (!current()) return;
+            downloadCover(blob, name);
+            return '已生成 PNG，草稿未保存到书架。';
+        }, '正在生成封面 PNG…');
     });
 
     get('apply').addEventListener('click', () => {
         void task(async () => {
-            if (!current()) throw new Error('这本书已不在当前书架，请重新打开编辑器。');
             const used = new Set(draft.layers.map((layer) => layer.asset || layer.font).filter((id) => assets.has(id)));
             const project = { ...draft, modelId, assets: [...used].map((id) => assets.get(id)) };
-            redraw(false);
-            let preview;
-            try {
-                preview = draft.background || draft.layers.some((layer) => layer.kind === 'image' || layer.text.trim())
-                    ? await canvasBlob(canvas) : null;
-            } finally { if (current()) redraw(); }
+            const preview = draft.background || draft.layers.some((layer) => layer.kind === 'image' || layer.text.trim())
+                ? await renderCoverBlob() : null;
             if (!current()) return;
             await library.save(name, project, preview);
             if (!current()) return;
