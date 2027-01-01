@@ -315,6 +315,7 @@ const state = {
     spines: {},
     covers: {},
     characterCardCovers: false,
+    characterCardCoverSkipCovered: false,
     groups: {},
     entryGroups: {},
     activeGroup: null,
@@ -570,8 +571,8 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     characterBookSnapshot = new Map();
     cancelCardCoverScan();
     cardCoverMap = new Map();
-    cardCoverCounts = { role: 0, chat: 0 };
     state.characterCardCovers = readSetting('characterCardCovers', false) === true;
+    state.characterCardCoverSkipCovered = readSetting('characterCardCoverSkipCovered', false) === true;
     state.hasChat = false;
     state.hasCharacter = false;
     state.chatOnly = false;
@@ -634,6 +635,7 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     // 新封面库出错时，原有书架和旧封面仍可使用。
     void library.load().then(() => {
         if (coverLibrary !== library || !shelfIsActive()) return;
+        updateCardCoverSettings();
         renderShelf();
         if (state.reader.open) renderReaderHead();
     }).catch((error) => console.warn('[WBV] 无法加载本地自制封面', error));
@@ -864,6 +866,10 @@ function mountShelfSettings() {
                     <span class="wbv-card-cover-text"><b>封面识别</b><small>识别所有角色书和聊天书，把封面换成对应角色的卡图；关闭后恢复原封面。多角色共用的书保持不变。</small></span>
                     <span class="wbv-card-cover-state" aria-hidden="true"></span>
                 </button>
+                <label class="wbv-card-cover-skip">
+                    <input type="checkbox" data-role="card-cover-skip" ${state.characterCardCoverSkipCovered ? 'checked' : ''} ${state.characterCardCovers ? '' : 'disabled'}>
+                    <span>不覆盖已有封面的书<small>旧封面图和封面编辑器设计的书保留原封面，只给没有封面的角色书／聊天书换卡图。</small></span>
+                </label>
                 <div class="wbv-card-cover-foot">
                     <span class="wbv-card-cover-status" data-role="card-cover-status" role="status" aria-live="polite"></span>
                     <button type="button" class="wbv-card-cover-refresh" data-action="refresh-card-covers" title="重新扫描所有角色的聊天记录">重新识别</button>
@@ -893,13 +899,16 @@ function mountShelfSettings() {
     const panel = control.querySelector('section');
     const cardToggle = control.querySelector('.wbv-card-cover-toggle');
     const cardRefresh = control.querySelector('.wbv-card-cover-refresh');
+    const cardSkip = control.querySelector('[data-role="card-cover-skip"]');
     cardCoverUi = {
         toggle: cardToggle,
         state: cardToggle.querySelector('.wbv-card-cover-state'),
         status: control.querySelector('[data-role="card-cover-status"]'),
         refresh: cardRefresh,
+        skip: cardSkip,
     };
     cardToggle.addEventListener('click', () => setCardCoversEnabled(!state.characterCardCovers));
+    cardSkip.addEventListener('change', () => setCardCoverSkipCovered(cardSkip.checked));
     cardRefresh.addEventListener('click', () => {
         if (!state.characterCardCovers) {
             toast('请先打开「封面识别」');
@@ -1344,9 +1353,20 @@ function bookFaceHtml(model, { className = '', color, cover, tint, edited = fals
     </span>`;
 }
 
+function hasBookCover(name) {
+    return Boolean(coverOf(name));
+}
+
+function cardCoverActive(name, card = cardCoverMap.get(name)) {
+    if (!state.characterCardCovers || !card?.url) return false;
+    // 勾选「不覆盖已有封面的书」后，旧封面图和封面编辑器设计都保留。
+    if (state.characterCardCoverSkipCovered && hasBookCover(name)) return false;
+    return true;
+}
+
 function bookCoverOptions(name, slice) {
     // 封面识别开启时，角色书/聊天书优先显示角色卡图；关闭后回到原来的封面。
-    const card = state.characterCardCovers ? cardCoverMap.get(name) : null;
+    const card = cardCoverActive(name) ? cardCoverMap.get(name) : null;
     if (card?.url) return { color: coverColor(name, slice), cover: card.url, cardCover: true };
     return { color: coverColor(name, slice), cover: coverOf(name), tint: customCoverColor(name),
         edited: Boolean(coverLibrary?.preview(name)), designModel: coverLibrary?.modelOf(name) };
@@ -1608,7 +1628,6 @@ function coverOf(name) {
 let cardCoverScan = null;
 // 可换卡图的书：书名 -> { avatar, name, url }。多角色共用的书不在此表中。
 let cardCoverMap = new Map();
-let cardCoverCounts = { role: 0, chat: 0 };
 let cardCoverUi = null;
 
 function cardCoverImageUrl(avatar) {
@@ -1640,28 +1659,41 @@ function rebuildCardCoverMap() {
     }
     const books = new Set(state.books.map((book) => book.name));
     const next = new Map();
-    const counts = { role: 0, chat: 0 };
     for (const [bookName, characters] of owners) {
         if (!books.has(bookName)) continue;
         // 多个角色共用的书无法对应唯一角色，保留原封面。
         if (characters.size !== 1) continue;
         const [entry] = characters.values();
         next.set(bookName, { ...entry, url: cardCoverImageUrl(entry.avatar) });
-        if (entry.roleBook) counts.role++;
-        if (entry.chatBook) counts.chat++;
     }
     cardCoverMap = next;
-    cardCoverCounts = counts;
     updateCardCoverSettings();
+}
+
+function cardCoverStats() {
+    const stats = { applied: 0, role: 0, chat: 0, skipped: 0 };
+    for (const [bookName, entry] of cardCoverMap) {
+        if (!entry.url) continue;
+        if (state.characterCardCoverSkipCovered && hasBookCover(bookName)) {
+            stats.skipped++;
+            continue;
+        }
+        stats.applied++;
+        if (entry.roleBook) stats.role++;
+        if (entry.chatBook) stats.chat++;
+    }
+    return stats;
 }
 
 function cardCoverStatusText() {
     if (!state.characterCardCovers) return '关闭时，每本书保持原来的封面。';
     if (cardCoverScan?.loading) return '正在识别所有角色书和聊天书…';
-    const total = cardCoverMap.size;
+    const stats = cardCoverStats();
     const suffix = cardCoverScan?.failed ? '；部分聊天未能读取' : '';
-    if (!total) return `没有找到可换封面的角色书或聊天书${suffix}`;
-    return `已换封面 ${total} 本（角色书 ${cardCoverCounts.role} 本、聊天书 ${cardCoverCounts.chat} 本）${suffix}`;
+    const kept = stats.skipped ? `；${stats.skipped} 本已有封面，保留原样` : '';
+    if (!stats.applied && !stats.skipped) return `没有找到可换封面的角色书或聊天书${suffix}`;
+    if (!stats.applied) return `可换封面的书都有原有封面，已保留${suffix}`;
+    return `已换封面 ${stats.applied} 本（角色书 ${stats.role} 本、聊天书 ${stats.chat} 本）${kept}${suffix}`;
 }
 
 function updateCardCoverSettings() {
@@ -1672,6 +1704,10 @@ function updateCardCoverSettings() {
     cardCoverUi.state.textContent = enabled ? (loading ? '识别中…' : '已开启') : '已关闭';
     cardCoverUi.status.textContent = cardCoverStatusText();
     cardCoverUi.refresh.disabled = !enabled || loading;
+    if (cardCoverUi.skip) {
+        cardCoverUi.skip.checked = state.characterCardCoverSkipCovered === true;
+        cardCoverUi.skip.disabled = !enabled;
+    }
 }
 
 function cancelCardCoverScan() {
@@ -1730,6 +1766,20 @@ function setCardCoversEnabled(enabled) {
     if (enabled) queueCardCoverScan(true);
 }
 
+function setCardCoverSkipCovered(skip) {
+    skip = skip === true;
+    if (state.characterCardCoverSkipCovered === skip) return;
+    if (!writeSetting('characterCardCoverSkipCovered', skip)) {
+        toast('设置未保存，请检查浏览器存储后重试');
+        updateCardCoverSettings();
+        return;
+    }
+    state.characterCardCoverSkipCovered = skip;
+    updateCardCoverSettings();
+    renderShelf();
+    if (state.reader.open) renderReaderHead();
+}
+
 function openSelectedCoverEditor() {
     const name = state.selected, library = coverLibrary, session = shelfSession;
     if (!name || !library) return;
@@ -1740,6 +1790,7 @@ function openSelectedCoverEditor() {
         modal: openModal,
         frame: (edited) => bookFaceHtml(model, { className: 'wbv-cover-sample', color: coverColor(name, state.lastSlice), edited }),
         apply() {
+            updateCardCoverSettings();
             renderShelf();
             if (state.reader.open) renderReaderHead();
             toast('已保存本书的封面设计');
@@ -4320,6 +4371,7 @@ async function handleAction(action, el) {
             if (state.colors[name]) state.colors[name].locked = false;
             writeJson(KEYS.colors, state.colors);
             if (!shelfIsActive()) return;
+            updateCardCoverSettings();
             renderShelf();
             if (state.reader.open) renderReaderHead();
             toast('封面已移除');
@@ -5490,6 +5542,7 @@ function handleCoverFile(file) {
             if (!state.colors[name]) state.colors[name] = { i: 0, locked: false };
             state.colors[name].locked = true;
             writeJson(KEYS.colors, state.colors);
+            updateCardCoverSettings();
             renderShelf();
             if (state.reader.open) renderReaderHead();
             toast('封面已保存，侧封颜色已锁定');
