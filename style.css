@@ -895,6 +895,13 @@
     background-repeat: no-repeat;
 }
 
+/* 封面识别：角色卡图按书封比例居中裁切铺满。 */
+.wbv-book-front[data-card-cover] .wbv-book-cover {
+    background-size: cover;
+    background-position: center;
+    background-repeat: no-repeat;
+}
+
 /* 正面取色与旧书模完全相同；只有不透明的纸边、卡纸和五金做明暗变化。 */
 .wbv-book-front.wbv-book-solid,
 #wbv-solid-paints > defs {
@@ -3775,6 +3782,67 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 .wbv-import-position { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; }
 .wbv-settings-panel label { cursor: pointer; }
 .wbv-settings-panel input { flex-shrink: 0; accent-color: var(--wbv-setting-accent); }
+.wbv-card-cover-toggle {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    width: 100%;
+    margin: 4px 0 0;
+    padding: 6px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+.wbv-card-cover-toggle:hover { border-color: var(--wbv-setting-line); }
+.wbv-card-cover-track {
+    position: relative;
+    flex: 0 0 auto;
+    width: 30px;
+    height: 17px;
+    margin-top: 1px;
+    border: 1px solid var(--wbv-setting-line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--wbv-setting-ink) 14%, transparent);
+    transition: background 120ms ease, border-color 120ms ease;
+}
+.wbv-card-cover-track > i {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: var(--wbv-setting-ink);
+    transition: transform 120ms ease;
+}
+.wbv-card-cover-toggle[aria-checked='true'] .wbv-card-cover-track {
+    border-color: var(--wbv-setting-accent);
+    background: color-mix(in srgb, var(--wbv-setting-accent) 70%, transparent);
+}
+.wbv-card-cover-toggle[aria-checked='true'] .wbv-card-cover-track > i { transform: translateX(13px); }
+.wbv-card-cover-text { flex: 1 1 auto; min-width: 0; }
+.wbv-card-cover-text b { display: block; font-weight: 600; }
+.wbv-card-cover-state { flex: 0 0 auto; margin-top: 1px; font-size: 12px; opacity: .75; white-space: nowrap; }
+.wbv-card-cover-toggle[aria-checked='true'] .wbv-card-cover-state { color: var(--wbv-setting-accent); opacity: 1; }
+.wbv-card-cover-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 4px; }
+.wbv-card-cover-status { flex: 1 1 auto; min-width: 0; font-size: 12px; line-height: 1.45; opacity: .77; }
+.wbv-card-cover-refresh {
+    flex: 0 0 auto;
+    padding: 2px 7px;
+    border: 1px solid var(--wbv-setting-line);
+    border-radius: 6px;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+.wbv-card-cover-refresh:hover:not(:disabled) { border-color: var(--wbv-setting-accent); }
+.wbv-card-cover-refresh:disabled { opacity: .45; cursor: default; }
 @keyframes wbv-settings-drop { from { opacity: 0; transform: translateY(-5px); } }
 @media (prefers-reduced-motion: reduce) { .wbv-settings-panel:not([hidden]) { animation: none; } }
 
