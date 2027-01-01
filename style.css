@@ -3828,6 +3828,10 @@ body.movingUI #WorldInfo > #wbv-shelf-settings { right: 38px; }
 .wbv-card-cover-text b { display: block; font-weight: 600; }
 .wbv-card-cover-state { flex: 0 0 auto; margin-top: 1px; font-size: 12px; opacity: .75; white-space: nowrap; }
 .wbv-card-cover-toggle[aria-checked='true'] .wbv-card-cover-state { color: var(--wbv-setting-accent); opacity: 1; }
+.wbv-card-cover-skip { display: flex; align-items: flex-start; gap: 6px; margin-top: 2px; padding: 4px 6px; border-radius: 7px; }
+.wbv-card-cover-skip input { margin: 3px 0 0; }
+.wbv-card-cover-skip span { flex: 1 1 auto; min-width: 0; }
+.wbv-card-cover-skip:has(input:disabled) { opacity: .5; cursor: default; }
 .wbv-card-cover-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .wbv-card-cover-status { flex: 1 1 auto; min-width: 0; font-size: 12px; line-height: 1.45; opacity: .77; }
 .wbv-card-cover-refresh {
