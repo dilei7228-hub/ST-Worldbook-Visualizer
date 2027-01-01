@@ -314,6 +314,7 @@ const state = {
     palettes: [],
     spines: {},
     covers: {},
+    characterCardCovers: false,
     groups: {},
     entryGroups: {},
     activeGroup: null,
@@ -567,6 +568,10 @@ async function mount({ host, scope: scopeElement, insertBefore, adapter: nextAda
     adapter = nextAdapter;
     state.bindings = new Map();
     characterBookSnapshot = new Map();
+    cancelCardCoverScan();
+    cardCoverMap = new Map();
+    cardCoverCounts = { role: 0, chat: 0 };
+    state.characterCardCovers = readSetting('characterCardCovers', false) === true;
     state.hasChat = false;
     state.hasCharacter = false;
     state.chatOnly = false;
@@ -725,6 +730,7 @@ function releaseShelfInterface() {
     clearBookSelection();
     cancelChatBookSearch();
     cancelShelfChatBooks();
+    cancelCardCoverScan();
     scope?.classList.remove('wbv-active', 'wbv-reading');
     root?.remove();
     removeBackToShelfButton();
@@ -852,6 +858,17 @@ function mountShelfSettings() {
         </button>
         <section id="wbv-settings-panel" class="wbv-settings-panel" aria-label="书架设置" hidden>
             <strong>书架设置</strong>
+            <fieldset><legend>封面识别</legend>
+                <button type="button" class="wbv-card-cover-toggle" role="switch" aria-checked="${state.characterCardCovers ? 'true' : 'false'}">
+                    <span class="wbv-card-cover-track" aria-hidden="true"><i></i></span>
+                    <span class="wbv-card-cover-text"><b>封面识别</b><small>识别所有角色书和聊天书，把封面换成对应角色的卡图；关闭后恢复原封面。多角色共用的书保持不变。</small></span>
+                    <span class="wbv-card-cover-state" aria-hidden="true"></span>
+                </button>
+                <div class="wbv-card-cover-foot">
+                    <span class="wbv-card-cover-status" data-role="card-cover-status" role="status" aria-live="polite"></span>
+                    <button type="button" class="wbv-card-cover-refresh" data-action="refresh-card-covers" title="重新扫描所有角色的聊天记录">重新识别</button>
+                </div>
+            </fieldset>
             <fieldset><legend>弹窗管理</legend>
                 ${SHELF_PROMPTS.map(([key, label, hint]) => `<label class="wbv-setting-row">
                     <input type="checkbox" data-setting="${key}" ${shelfPromptEnabled(key) ? 'checked' : ''}>
@@ -874,6 +891,23 @@ function mountShelfSettings() {
     const heatButton = control.querySelector('.wbv-heat-button');
     const button = control.querySelector('.wbv-settings-button');
     const panel = control.querySelector('section');
+    const cardToggle = control.querySelector('.wbv-card-cover-toggle');
+    const cardRefresh = control.querySelector('.wbv-card-cover-refresh');
+    cardCoverUi = {
+        toggle: cardToggle,
+        state: cardToggle.querySelector('.wbv-card-cover-state'),
+        status: control.querySelector('[data-role="card-cover-status"]'),
+        refresh: cardRefresh,
+    };
+    cardToggle.addEventListener('click', () => setCardCoversEnabled(!state.characterCardCovers));
+    cardRefresh.addEventListener('click', () => {
+        if (!state.characterCardCovers) {
+            toast('请先打开「封面识别」');
+            return;
+        }
+        queueCardCoverScan(true);
+    });
+    updateCardCoverSettings();
     const syncWidth = () => {
         if (drawer.clientWidth > 0) {
             const right = Number.parseFloat(getComputedStyle(control).right) || 0;
@@ -922,6 +956,7 @@ function mountShelfSettings() {
         drawer.removeEventListener('keydown', onKey);
         window.removeEventListener('resize', onResize);
         if (needsAnchor) drawer.classList.remove('wbv-settings-anchor');
+        if (cardCoverUi?.toggle === cardToggle) cardCoverUi = null;
         control.remove();
     };
 }
@@ -1294,7 +1329,7 @@ function ensureSolidBookPaints(color) {
     return prefix;
 }
 
-function bookFaceHtml(model, { className = '', color, cover, tint, edited = false, designModel } = {}) {
+function bookFaceHtml(model, { className = '', color, cover, tint, edited = false, designModel, cardCover = false } = {}) {
     // 新款不在用户图片上叠色；原有五款保留原本的自定义封面颜色行为。
     const coverTint = tint && !model.solid && !edited ? `linear-gradient(${tint}66, ${tint}66), ` : '';
     const image = cover ? `${coverTint}url('${cover}')` : '';
@@ -1304,12 +1339,15 @@ function bookFaceHtml(model, { className = '', color, cover, tint, edited = fals
     const solidStyle = model.solid ? `--wbv-solid-inset:${model.solid.inset.map((n) => `${n}%`).join(' ')};--wbv-solid-scale:${model.solid.scale};` : '';
     const style = `--wbv-book-ratio:${ratio};--wbv-book-shape:${shape};${solidStyle}${faceColor ? `--wbv-c:${faceColor};` : ''}${image ? `--wbv-cover:${image};` : ''}`;
     const frame = model.solid ? solidBookFrameHtml(model, faceColor) : '';
-    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}"${model.solid && (cover || edited) ? ' data-has-cover' : ''}${edited ? ' data-edited-cover' : ''}${edited && designModel === model.id ? ' data-cover-fits' : ''} style="${esc(style)}" aria-hidden="true">
+    return `<span class="wbv-book-front ${className}${model.solid ? ' wbv-book-solid' : ''}" data-book-model="${model.id}"${model.solid && (cover || edited) ? ' data-has-cover' : ''}${edited ? ' data-edited-cover' : ''}${edited && designModel === model.id ? ' data-cover-fits' : ''}${cardCover ? ' data-card-cover' : ''} style="${esc(style)}" aria-hidden="true">
         ${frame}<span class="wbv-book-cover">${model.decoration || ''}</span>
     </span>`;
 }
 
 function bookCoverOptions(name, slice) {
+    // 封面识别开启时，角色书/聊天书优先显示角色卡图；关闭后回到原来的封面。
+    const card = state.characterCardCovers ? cardCoverMap.get(name) : null;
+    if (card?.url) return { color: coverColor(name, slice), cover: card.url, cardCover: true };
     return { color: coverColor(name, slice), cover: coverOf(name), tint: customCoverColor(name),
         edited: Boolean(coverLibrary?.preview(name)), designModel: coverLibrary?.modelOf(name) };
 }
@@ -1534,6 +1572,7 @@ function readBindingState() {
         state.page = 0;
     }
     snapshotCharacterBooks();
+    rebuildCardCoverMap();
 }
 
 function refreshBindingStatus({ toggleChatFilter = false, refreshHistory = false } = {}) {
@@ -1559,6 +1598,136 @@ function legacyCoverOf(name) {
 
 function coverOf(name) {
     return coverLibrary?.has(name) ? coverLibrary.preview(name) : legacyCoverOf(name);
+}
+
+/* ------------------------------------------------------------------ */
+/* 封面识别：角色书 / 聊天书封面显示角色卡图                            */
+/* ------------------------------------------------------------------ */
+
+// 扫描到的聊天书归属：书名 -> (角色头像 -> 角色信息)。
+let cardCoverScan = null;
+// 可换卡图的书：书名 -> { avatar, name, url }。多角色共用的书不在此表中。
+let cardCoverMap = new Map();
+let cardCoverCounts = { role: 0, chat: 0 };
+let cardCoverUi = null;
+
+function cardCoverImageUrl(avatar) {
+    if (!avatar) return '';
+    const url = adapter?.getCharacterImageUrl?.(avatar);
+    return url || `/characters/${encodeURIComponent(avatar)}`;
+}
+
+function rebuildCardCoverMap() {
+    const owners = new Map();
+    const addOwner = (bookName, avatar, name, kind) => {
+        if (!bookName || !avatar) return;
+        if (!owners.has(bookName)) owners.set(bookName, new Map());
+        const entry = owners.get(bookName).get(avatar) ?? { avatar, name: name || avatar, roleBook: false, chatBook: false };
+        if (kind === 'roleBook') entry.roleBook = true;
+        if (kind === 'chatBook') entry.chatBook = true;
+        if (name) entry.name = name;
+        owners.get(bookName).set(avatar, entry);
+    };
+    for (const [bookName, binding] of state.bindings) {
+        for (const character of binding.characters ?? []) {
+            if (!character?.avatar) continue;
+            if (character.roleBook) addOwner(bookName, character.avatar, character.name, 'roleBook');
+            if (character.chatBook) addOwner(bookName, character.avatar, character.name, 'chatBook');
+        }
+    }
+    for (const [bookName, targets] of cardCoverScan?.books ?? []) {
+        for (const [avatar, target] of targets) addOwner(bookName, avatar, target?.name, 'chatBook');
+    }
+    const books = new Set(state.books.map((book) => book.name));
+    const next = new Map();
+    const counts = { role: 0, chat: 0 };
+    for (const [bookName, characters] of owners) {
+        if (!books.has(bookName)) continue;
+        // 多个角色共用的书无法对应唯一角色，保留原封面。
+        if (characters.size !== 1) continue;
+        const [entry] = characters.values();
+        next.set(bookName, { ...entry, url: cardCoverImageUrl(entry.avatar) });
+        if (entry.roleBook) counts.role++;
+        if (entry.chatBook) counts.chat++;
+    }
+    cardCoverMap = next;
+    cardCoverCounts = counts;
+    updateCardCoverSettings();
+}
+
+function cardCoverStatusText() {
+    if (!state.characterCardCovers) return '关闭时，每本书保持原来的封面。';
+    if (cardCoverScan?.loading) return '正在识别所有角色书和聊天书…';
+    const total = cardCoverMap.size;
+    const suffix = cardCoverScan?.failed ? '；部分聊天未能读取' : '';
+    if (!total) return `没有找到可换封面的角色书或聊天书${suffix}`;
+    return `已换封面 ${total} 本（角色书 ${cardCoverCounts.role} 本、聊天书 ${cardCoverCounts.chat} 本）${suffix}`;
+}
+
+function updateCardCoverSettings() {
+    if (!cardCoverUi) return;
+    const enabled = state.characterCardCovers === true;
+    const loading = enabled && Boolean(cardCoverScan?.loading);
+    cardCoverUi.toggle.setAttribute('aria-checked', String(enabled));
+    cardCoverUi.state.textContent = enabled ? (loading ? '识别中…' : '已开启') : '已关闭';
+    cardCoverUi.status.textContent = cardCoverStatusText();
+    cardCoverUi.refresh.disabled = !enabled || loading;
+}
+
+function cancelCardCoverScan() {
+    cardCoverScan?.controller?.abort();
+    cardCoverScan = null;
+}
+
+function queueCardCoverScan(force = false) {
+    if (!state.characterCardCovers || !shelfIsActive()) return;
+    if (cardCoverScan && !force) return;
+    cancelCardCoverScan();
+    const load = adapter?.loadChatBookOwners;
+    if (typeof load !== 'function') {
+        cardCoverScan = { controller: null, loading: false, failed: false, books: new Map() };
+        rebuildCardCoverMap();
+        return;
+    }
+    const currentAdapter = adapter;
+    const session = shelfSession;
+    const controller = new AbortController();
+    const request = { controller, loading: true, failed: false, books: new Map() };
+    cardCoverScan = request;
+    updateCardCoverSettings();
+    void (async () => {
+        try {
+            const result = await load.call(currentAdapter, controller.signal);
+            if (cardCoverScan !== request) return;
+            request.books = result?.books ?? new Map();
+            request.failed = Boolean(result?.failed);
+        } catch (error) {
+            if (cardCoverScan !== request) return;
+            request.failed = true;
+            console.warn('[WBV] 识别角色聊天书失败', error);
+        }
+        if (cardCoverScan !== request) return;
+        request.loading = false;
+        if (session !== shelfSession || !shelfIsActive()) return;
+        rebuildCardCoverMap();
+        renderShelf();
+        if (state.reader.open) renderReaderHead();
+    })();
+}
+
+function setCardCoversEnabled(enabled) {
+    if (state.characterCardCovers === enabled) return;
+    if (!writeSetting('characterCardCovers', enabled)) {
+        toast('设置未保存，请检查浏览器存储后重试');
+        updateCardCoverSettings();
+        return;
+    }
+    state.characterCardCovers = enabled;
+    if (!enabled) cancelCardCoverScan();
+    rebuildCardCoverMap();
+    renderShelf();
+    if (state.reader.open) renderReaderHead();
+    if (enabled) queueCardCoverScan(true);
 }
 
 function openSelectedCoverEditor() {
@@ -1710,6 +1879,7 @@ function queueChatBookSearch(force = false) {
             if (root && chatBookSearch === pending) {
                 pending.loading = false;
                 snapshotCharacterBooks();
+                rebuildCardCoverMap();
                 renderShelfSelection();
                 if (state.reader.open) renderReaderHead();
             }
@@ -2194,6 +2364,7 @@ async function refreshBooks({ loadSelected = false } = {}) {
     state.books = books;
     readBindingState();
     queueChatBookSearch();
+    if (state.characterCardCovers) queueCardCoverScan();
     ensureColors();
 
     const rename = state.pendingRename;
@@ -6938,7 +7109,7 @@ function mergeReviewDialog(name, { changes, unchanged, oldOnly }) {
 /* 两端共用的原版世界书接口                                            */
 /* ------------------------------------------------------------------ */
 
-function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getTokenCountAsync, getTokenizerModel, getAccountHandle, loadCharacterChatBooks, loadGroupChatBooks, extractDataFromPng }) {
+function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate, getSanitizedFilename, equalsIgnoreCaseAndAccents, getCharaFilename, getThumbnailUrl, getTokenCountAsync, getTokenizerModel, getAccountHandle, loadCharacterChatBooks, loadGroupChatBooks, extractDataFromPng }) {
     let observer = null;
     let drawerObserver = null;
     let onStoredEdit = null;
@@ -7436,7 +7607,22 @@ function createTavernAdapter({ script, worldInfo, Popup, POPUP_RESULT, translate
 
         getBindings,
         getCharacterSearch,
+        getCharacterImageUrl(avatar) {
+            if (!avatar) return '';
+            try {
+                if (typeof getThumbnailUrl === 'function') return getThumbnailUrl('avatar', avatar);
+            } catch (error) {
+                console.warn('[WBV] 生成角色卡图地址失败', error);
+            }
+            return `/characters/${encodeURIComponent(avatar)}`;
+        },
         loadCharacterChatBooks,
+        // 只扫描角色单聊，用于识别所有角色书/聊天书的归属；群聊聊天书没有对应角色卡图。
+        async loadChatBookOwners(signal) {
+            const request = { ...getCharacterSearch(''), signal };
+            const result = await loadCharacterChatBooks(request.targets, request);
+            return { books: result?.books ?? new Map(), failed: Boolean(result?.failed) };
+        },
         async loadShelfChatBooks(signal) {
             const context = globalThis.SillyTavern?.getContext?.();
             const currentGroup = context?.groupId;
