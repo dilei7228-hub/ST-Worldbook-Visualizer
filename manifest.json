@@ -1,11 +1,11 @@
 {
-    "display_name": "可视化世界书架",
+    "display_name": "LUVO♡LT°可视化世界书架",
     "loading_order": 120,
     "requires": [],
     "optional": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "cc01162_10632早睡达人",
+    "author": "cc01162_10632心动电量过低",
     "version": "1.8.6",
     "homePage": "",
     "hooks": {
